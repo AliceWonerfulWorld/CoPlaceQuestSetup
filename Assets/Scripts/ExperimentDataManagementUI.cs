@@ -19,6 +19,7 @@ public sealed class ExperimentDataManagementUI
     int[] clients=new int[0];
     string[] keys=new string[0];
     string displayedSession="",message="";
+    int displayedConnectionRevision;
     public ExperimentDataManagementUI(ExperimentLogger log,ExperimentParticipantRegistry roles,Transform parent,TMP_FontAsset japanese,Transform detailParent=null)
     {
         logger=log;registry=roles;font=japanese;
@@ -30,14 +31,14 @@ public sealed class ExperimentDataManagementUI
         summary=Text("AllocationHelp",panel,Vector2.zero,new Vector2(1690,32),"",22);
         string[] labels={"G1　通常 A → 提案 B","G2　提案 A → 通常 B","G3　通常 B → 提案 A","G4　提案 B → 通常 A"};
         for(int i=0;i<4;i++){string g="G"+(i+1);groups[i]=Button("G"+(i+1),panel,new Vector2(i*420,-96),new Vector2(404,52),labels[i],()=>Edit(p=>p.allocationGroup=g));}
-        Text("BindingHelp",panel,new Vector2(0,-168),new Vector2(1690,58),"使用端末の確認（適用済みの参加者）　接続順では割り当てません。\n本人と端末を照合し、端末を選んで確認登録してください。2回目・再接続時も確認が必要です。",20);
+        Text("BindingHelp",panel,new Vector2(0,-168),new Vector2(1690,58),"使用端末の確認（適用済みの参加者）　接続順では割り当てません。\n本人にLobbyの端末番号を聞き、同じ番号を選んで確認登録してください。2回目・再接続時も確認が必要です。",20);
         connections=Text("Connections",panel,new Vector2(0,-232),new Vector2(1690,36),"",21);
         device1=Dropdown("Device1",panel,new Vector2(0,-276),new Vector2(470,48),new[]{"端末を選択"});
         secondRow=Rect("SecondBinding",panel,new Vector2(870,-276),new Vector2(820,48)).gameObject;
         device2=Dropdown("Device2",secondRow.transform,Vector2.zero,new Vector2(470,48),new[]{"端末を選択"});
         bind1=Button("Bind1",panel,new Vector2(490,-276),new Vector2(330,48),"参加者1を確認・登録",()=>Bind(1));
         bind2=Button("Bind2",secondRow.transform,new Vector2(490,0),new Vector2(330,48),"参加者2を確認・登録",()=>Bind(2));
-        method=Dropdown("VerificationMethod",panel,new Vector2(0,-340),new Vector2(820,48),new[]{"本人に端末を提示してもらい確認","対象者だけ接続・切断して本人に確認","その他（詳細設定に確認方法を入力）"});
+        method=Dropdown("VerificationMethod",panel,new Vector2(0,-340),new Vector2(820,48),new[]{"本人に端末番号を聞いて確認","対象者だけ接続・切断して本人に確認","その他（詳細設定に確認方法を入力）"});
         error=Text("MetadataStatus",panel,new Vector2(0,-404),new Vector2(1690,64),"",20);
         // Manual override/retry tools stay with technical details, not the main flow.
         manualPair=Input("ManualPair",advanced,new Vector2(24,-430),"ペアID",440,p=>p.pairId,(p,v)=>p.pairId=v);
@@ -58,8 +59,15 @@ public sealed class ExperimentDataManagementUI
     public void SetVisible(bool visible){panel.gameObject.SetActive(visible);if(visible)Refresh();}
     void Bind(int slot)
     {
+        if (registry.Network == null || !registry.Network.IsReady ||
+            displayedConnectionRevision != registry.ConnectionRevision)
+        {
+            Refresh();
+            message = "接続が変わりました。端末番号を再確認してください";
+            return;
+        }
         var m=logger.Data.Applied;var dropdown=slot==1?device1:device2;int index=dropdown.value-1;
-        if(m==null || index<0 || index>=clients.Length){message="先にセッションを準備し、端末を選択してください";return;}
+        if(m==null || m.sessionId!=displayedSession || index<0 || index>=clients.Length){message="先にセッションを準備し、端末を選択してください";return;}
         if(keys[index]!=logger.Data.DeviceKey(clients[index])){message="端末識別が変わりました。再選択して確認してください";return;}
         string proof=method.value==2?verification.text:method.options[method.value].text;
         message=logger.Data.ConfirmBinding(slot==1?m.plan.participant1Id:m.plan.participant2Id,clients[index],proof)?"本人・端末の対応を記録しました":logger.Data.LastError;
@@ -74,11 +82,11 @@ public sealed class ExperimentDataManagementUI
         p2.gameObject.SetActive(logger.GetComponent<ExperimentSessionManager>().DraftExpectedParticipants==2);
         summary.text="次回候補："+d.trialOrder+"回目 ／ "+d.allocationGroup+"　割り当て一覧：1回目 → 2回目（研究計画と照合して確認）";
         for(int i=0;i<4;i++)groups[i].GetComponent<RoundedPanelGraphic>().color=d.allocationGroup=="G"+(i+1)?ExperimenterUIColors.Accent:ExperimenterUIColors.Control;
-        var next=registry.ParticipantClientNos.ToArray();var nextKeys=next.Select(logger.Data.DeviceKey).ToArray();
-        if(!clients.SequenceEqual(next) || !keys.SequenceEqual(nextKeys) || displayedSession!=m?.sessionId)
+        var next=registry.Network != null && registry.Network.IsReady ? registry.ParticipantClientNos.ToArray() : Array.Empty<int>();var nextKeys=next.Select(logger.Data.DeviceKey).ToArray();
+        if(!clients.SequenceEqual(next) || !keys.SequenceEqual(nextKeys) || displayedSession!=m?.sessionId || displayedConnectionRevision!=registry.ConnectionRevision)
         {
-            clients=next;keys=nextKeys;displayedSession=m?.sessionId;message="";
-            foreach(var dropdown in new[]{device1,device2}){dropdown.Hide();dropdown.ClearOptions();dropdown.AddOptions(new[]{"端末を選択（本人確認後）"}.Concat(clients.Select((c,i)=>"接続端末 "+(char)('A'+i))).ToList());dropdown.SetValueWithoutNotify(0);dropdown.RefreshShownValue();}
+            clients=next;keys=nextKeys;displayedSession=m?.sessionId;displayedConnectionRevision=registry.ConnectionRevision;message="";
+            foreach(var dropdown in new[]{device1,device2}){dropdown.Hide();dropdown.ClearOptions();dropdown.AddOptions(new[]{"端末を選択（本人確認後）"}.Concat(clients.Select(c=>"端末番号 "+ExperimentLobbyController.FormatDeviceNumber(c))).ToList());dropdown.SetValueWithoutNotify(0);dropdown.RefreshShownValue();}
         }
         string Status(string id)
         {return id+"："+(clients.Any(c=>logger.Data.TryResolveParticipant(c,out string pid)&&pid==id)?"確認済み":"未確認");}

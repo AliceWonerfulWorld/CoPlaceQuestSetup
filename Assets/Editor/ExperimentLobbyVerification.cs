@@ -59,8 +59,9 @@ public static class ExperimentLobbyVerification
                 "Role-based participant count excludes Experimenter and uses registry expectation");
             Check(!((GameObject)Get(UI(a), "experimenterControls")).activeSelf && !((GameObject)Get(UI(exp), "experimenterControls")).activeSelf,
                 "Participant has no management panel; Experimenter sees controls");
-            Check(((GameObject)Get(UI(a), "contentRoot")).GetComponentsInChildren<UnityEngine.UI.Button>().Length == 0,
-                "Participant visible Lobby contains no Start/Mode/Reset buttons");
+            Check(((GameObject)Get(UI(a), "contentRoot")).GetComponentsInChildren<UnityEngine.UI.Button>()
+                .Select(button => button.name).SequenceEqual(new[] { "OpenOperationGuide" }),
+                "Participant visible Lobby offers only the operation guide, with no Start/Mode/Reset buttons");
             Check(group.All(e => !e.privateBoard.CanInteract && !e.privateBoard.IsVisible && !e.placements.SendPlacement("Card_01", "A") && !Main(e)[0].Process(null, null)),
                 "Lobby blocks Private, Main send and XR Grab");
             Check(group.All(e => !e.agreement.CanToggleReady && e.view.DisplayedParticipantCount == 0 &&
@@ -119,7 +120,7 @@ public static class ExperimentLobbyVerification
             exp.Global(ExperimentLobbyController.StartVariable, previousStart); Deliver(exp); Tick(2);
             Check(group.All(e => e.lobby.IsLobbyVisible && !e.manager.CanRunExperiment), "Delayed previous-epoch Start cannot bypass Lobby after Reset");
             var connection = Get(a.net, "_connectionManager"); connection.GetType().GetMethod("Disconnect").Invoke(connection, null); Call(UI(a), "Update");
-            Check(!a.lobby.IsConnected && ((TMP_Text)Get(UI(a), "connection")).text.Contains("未接続") && a.lobby.ConnectedParticipants == 0,
+            Check(!a.lobby.IsConnected && ((TMP_Text)Get(UI(a), "connection")).text == "接続確認中" && a.lobby.ConnectedParticipants == 0,
                 "Disconnected Lobby shows textual Waiting and zero connected count");
             r.passed = true;
         }

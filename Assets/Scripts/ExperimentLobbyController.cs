@@ -21,6 +21,9 @@ public class ExperimentLobbyController : MonoBehaviour
         started.sessionId == sessionManager.CurrentSessionId && started.epoch == sessionManager.SessionEpoch;
     public bool IsLobbyVisible => !IsExperimentStarted;
     public bool IsConnected => Network != null && Network.IsReady;
+    public string LocalDeviceNumber => IsConnected ? FormatDeviceNumber(Network.ClientNo) : "";
+    internal static string FormatDeviceNumber(int clientNo) =>
+        clientNo > 0 ? clientNo.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
     public bool IsExperimenter => participantRegistry != null && participantRegistry.IsLocalExperimenter;
     public int ConnectedParticipants => IsConnected ? participantRegistry.ParticipantClientNos.Count : 0;
     public int ExpectedParticipants => participantRegistry != null ? participantRegistry.ExpectedParticipantCount : 0;

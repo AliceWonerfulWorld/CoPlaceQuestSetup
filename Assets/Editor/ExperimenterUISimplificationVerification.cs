@@ -79,12 +79,20 @@ public static class ExperimenterUISimplificationVerification
                     Check(canvas.transform.Find("Advanced/ManualPair").GetComponent<TMP_InputField>()!=null,tag+" manual IDs are available in details");
                     ExperimenterControlPanelVerification.Capture(host,"simplified-details");Button("Advanced/CloseDetails").onClick.Invoke();ui.Refresh();Check(basic.gameObject.activeSelf,tag+" details closes to basic flow");
                     var dropdown=basic.Find("ExperimentDataManagement/Device1").GetComponent<TMP_Dropdown>();
+                    Check(dropdown.options.Skip(1).Select(option => option.text).SequenceEqual(
+                        people.Select(peer => "端末番号 " + peer.lobby.LocalDeviceNumber)),
+                        tag+" dropdown matches Quest Lobby numbers for both participants");
                     Check(dropdown.template.GetComponent<UnityEngine.UI.ScrollRect>().content!=null&&dropdown.template.GetComponentInChildren<UnityEngine.UI.Toggle>(true)!=null,tag+" device dropdown has a scroll viewport and selectable items");
                 }
                 ConfirmDevices();Check(host.lobby.CanStart&&ui.NextAction=="start",tag+" explicit UI confirmation enables central Start");
                 if(type=="Main"&&count==2)
                 {
-                    host.net.OnAvatarDisconnected.Invoke(1);ui.Refresh();Check(!host.lobby.CanStart,tag+" disconnect event invalidates identity even before registry polling");ConfirmDevices();
+                    host.net.OnAvatarDisconnected.Invoke(1);
+                    Button("Management/ExperimentDataManagement/Bind1").onClick.Invoke();
+                    ui.Refresh();
+                    Check(!host.lobby.CanStart && basic.Find("ExperimentDataManagement/Device1").GetComponent<TMP_Dropdown>().value==0,
+                        tag+" disconnect clears selection and rejects stale confirmation before registry polling");
+                    ConfirmDevices();
                     map[1]="replacement-headset";service.ObserveConnections();ui.Refresh();Check(!host.lobby.CanStart&&ui.NextAction=="binding",tag+" device replacement invalidates binding");
                     map[1]="headset-1";service.ObserveConnections();Check(!host.lobby.CanStart,tag+" restoring a device key does not silently restore confirmation");ConfirmDevices();
                 }

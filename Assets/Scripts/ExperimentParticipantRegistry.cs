@@ -21,6 +21,7 @@ public class ExperimentParticipantRegistry : MonoBehaviour
     private string publishedExpectedCount;
     private float nextRefresh;
     public event Action OnParticipantsChanged;
+    internal int ConnectionRevision { get; private set; }
     public IReadOnlyList<int> ParticipantClientNos => participants;
     public int ExpectedParticipantCount
     {
@@ -74,6 +75,7 @@ public class ExperimentParticipantRegistry : MonoBehaviour
         if (subscribedManager != null)
         {
             subscribedManager.OnReady.RemoveListener(OnReady);
+            subscribedManager.OnAvatarDisconnected.RemoveListener(OnPeerDisconnected);
             subscribedManager.OnClientVariableChanged.RemoveListener(OnVariableChanged);
         }
         subscribedManager = null;
@@ -87,12 +89,16 @@ public class ExperimentParticipantRegistry : MonoBehaviour
         subscribedManager = Network;
         if (subscribedManager == null) return;
         subscribedManager.OnReady.AddListener(OnReady);
+        subscribedManager.OnAvatarDisconnected.AddListener(OnPeerDisconnected);
         subscribedManager.OnClientVariableChanged.AddListener(OnVariableChanged);
         if (subscribedManager.IsReady) OnReady();
     }
 
+    private void OnPeerDisconnected(int client) => ConnectionRevision++;
+
     private void OnReady()
     {
+        ConnectionRevision++;
         publishedRole = null;
         publishedExpectedCount = null;
         PublishRole();

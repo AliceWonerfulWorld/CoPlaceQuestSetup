@@ -70,8 +70,49 @@ public static class ParticipantUIVerification
                     Check(Get<TMP_Text>(lobbyUI,"modeDescription").text==(mode==ExperimentManager.ExperimentMode.Normal?ExperimentLobbyUI.NormalDescription:ExperimentLobbyUI.ProposedDescription),tag+" next Draft never replaces applied task steps");
                     host.session.SetDraft(mode,set,count);
                     if(count==2 && set=="A")Capture(a,"lobby-"+mode,a.lobby.transform,1.0f);
+                    var lobbyContent = Get<GameObject>(lobbyUI, "contentRoot");
+                    var lobbyIntro = lobbyContent.transform.Find("ParticipantIntroduction");
+                    var guide = lobbyContent.transform.Find("OperationGuide");
+                    var openGuide = lobbyIntro.Find("OpenOperationGuide").GetComponent<UnityEngine.UI.Button>();
+                    var closeGuide = guide.Find("CloseOperationGuide").GetComponent<UnityEngine.UI.Button>();
+                    Check(!guide.gameObject.activeSelf && people.All(peer =>
+                    {
+                        var ui = peer.components.OfType<ExperimentLobbyUI>().Single();
+                        ParticipantVerificationSession.Call(ui, "Update");
+                        return Get<TMP_Text>(ui, "connection").text == peer.net.ClientNo.ToString();
+                    }), tag+" Lobby shows each current ClientNo and guide defaults closed after preparation");
+
+                    if (count == 2 && set == "A" && mode == ExperimentManager.ExperimentMode.Normal)
+                    {
+                        var lobbyConnection = Get<object>(a.net, "_connectionManager");
+                        lobbyConnection.GetType().GetMethod("Disconnect").Invoke(lobbyConnection, null);
+                        ParticipantVerificationSession.Call(lobbyUI, "Update");
+                        Check(Get<TMP_Text>(lobbyUI, "connection").text == "接続確認中", tag+" disconnected number disappears");
+                        ParticipantVerificationSession.Set(a.net, "_clientNo", 8);
+                        lobbyConnection.GetType().GetMethod("Connect").Invoke(lobbyConnection, new object[] { "", 0, 0, 0, "reveal-test" });
+                        ParticipantVerificationSession.Call(lobbyUI, "Update");
+                        Check(Get<TMP_Text>(lobbyUI, "connection").text == "8", tag+" reconnect uses the new ClientNo");
+                        ParticipantVerificationSession.Set(a.net, "_clientNo", 1);
+                    }
+                    openGuide.onClick.Invoke();
+                    Check(guide.gameObject.activeInHierarchy && !lobbyIntro.gameObject.activeInHierarchy,
+                        tag+" guide replaces participant introduction within existing XR Canvas");
+                    Check(people.Skip(1).All(peer => !Get<GameObject>(peer.components.OfType<ExperimentLobbyUI>().Single(),
+                        "contentRoot").transform.Find("OperationGuide").gameObject.activeSelf), tag+" guide state is local");
+                    foreach (var text in guide.GetComponentsInChildren<TMP_Text>())
+                    {
+                        text.ForceMeshUpdate();
+                        Check(text.font.HasCharacters(text.text.Replace('\n', ' ')) &&
+                            text.preferredHeight <= text.rectTransform.rect.height + 2, tag+" guide text fits "+text.name);
+                    }
+                    if (count == 2 && set == "A" && mode == ExperimentManager.ExperimentMode.Normal)
+                        Capture(a, "lobby-operation-guide", a.lobby.transform, 1.0f);
+                    closeGuide.onClick.Invoke();
+                    Check(lobbyIntro.gameObject.activeInHierarchy && !guide.gameObject.activeSelf, tag+" close returns to original Lobby");
+                    openGuide.onClick.Invoke();
                     Check(host.lobby.StartExperiment(),tag+" prepared session starts without extra task confirmation");
                     foreach(var peer in people)ProposedRevealVerification.Deliver(host,peer);ParticipantVerificationSession.Tick(group,4);
+                    Check(!lobbyContent.activeSelf && !guide.gameObject.activeSelf, tag+" accepted Start hides number and closes guide");
                     foreach(var canvas in new[]{MainCanvas(a),PrivateCanvas(a)})
                     {
                         foreach(string tier in new[]{"A","B","C","D","E","Unclassified"})
@@ -279,7 +320,7 @@ public static class ParticipantUIVerification
                 if(count==2) Capture(a,"lobby-ready",a.lobby.transform,1.0f);
                 var connection=Get<object>(a.net,"_connectionManager");connection.GetType().GetMethod("Disconnect").Invoke(connection,null);
                 ParticipantVerificationSession.Call(a.components.OfType<ExperimentLobbyUI>().Single(),"Update");
-                Check(a.components.OfType<ExperimentLobbyUI>().Single().GetComponentsInChildren<TMP_Text>().Any(t=>t.text=="未接続"),"Disconnected Lobby is Japanese / "+count);
+                Check(a.components.OfType<ExperimentLobbyUI>().Single().GetComponentsInChildren<TMP_Text>().Any(t=>t.text=="接続確認中"),"Disconnected Lobby is Japanese / "+count);
             }
             r.passed=true;
         }
