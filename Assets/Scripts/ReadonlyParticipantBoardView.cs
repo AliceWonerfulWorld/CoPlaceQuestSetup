@@ -31,6 +31,12 @@ public class ReadonlyParticipantBoardView : MonoBehaviour
     private TMP_Text toggleLabel;
     private Vector3 fixedPosition;
     private Quaternion fixedRotation;
+    private const float FollowMoveThreshold = .45f;
+    private const float FollowTurnThreshold = 65f;
+    private const float FollowResponse = 5f;
+    private Vector3 followAnchor, followForward, followPosition;
+    private Quaternion followRotation;
+    private bool hasFollowTarget;
     private bool layoutCaptured, subscribed, preferredOpen;
     private string preferenceSession, preferenceReveal;
     private long preferenceEpoch;
@@ -61,6 +67,7 @@ public class ReadonlyParticipantBoardView : MonoBehaviour
     private void OnDisable() { if (revealCoordinator != null && subscribed) revealCoordinator.OnRevealChanged -= Refresh; subscribed = false; Clear(); }
     private void Start() => Refresh();
     private void Update() { if (displayedId != null && !HasCurrentContent) Clear(); if (referenceControls != null) referenceControls.SetActive(CanToggleReference); }
+    private void LateUpdate() => FollowViewer(Time.unscaledDeltaTime);
     private void OnDestroy() { if (referenceControls != null) { if (Application.isPlaying) Destroy(referenceControls); else DestroyImmediate(referenceControls); } }
     private void Clear()
     {
@@ -69,6 +76,7 @@ public class ReadonlyParticipantBoardView : MonoBehaviour
             content.SetActive(false);
             if (Application.isPlaying) Destroy(content); else DestroyImmediate(content);
         }
+        hasFollowTarget = false;
         content = null; displayedId = null; DisplayedParticipantCount = 0; IsReferenceOpen = false;
         if (session == null || session.IsResettingSession || session.CurrentMode != ExperimentManager.ExperimentMode.Proposed || preferenceSession != session.CurrentSessionId || preferenceEpoch != session.SessionEpoch)
         { preferenceSession = preferenceReveal = null; preferredOpen = false; }
@@ -121,6 +129,7 @@ public class ReadonlyParticipantBoardView : MonoBehaviour
         if (!CanToggleReference || content == null) return false;
         IsReferenceOpen = !IsReferenceOpen; preferredOpen = IsReferenceOpen; content.SetActive(IsReferenceOpen);
         if (IsReferenceOpen) PlaceInView();
+        else hasFollowTarget = false;
         if (closeControl != null) closeControl.gameObject.SetActive(IsReferenceOpen);
         if (toggleLabel != null) toggleLabel.text = IsReferenceOpen ? "独立回答を閉じる" : "独立回答を表示";
         return true;
@@ -128,8 +137,38 @@ public class ReadonlyParticipantBoardView : MonoBehaviour
     private void PlaceInView()
     {
         if (xrCamera == null) return;
-        Vector3 forward = Vector3.ProjectOnPlane(xrCamera.transform.forward, Vector3.up).normalized;
-        if (forward.sqrMagnitude < .01f) forward = Vector3.forward;
+        SetFollowTarget(ViewerForward());
+        ApplyReferencePose(followPosition, followRotation);
+        if (closeControl != null) closeControl.gameObject.SetActive(true);
+        if (toggleLabel != null) toggleLabel.text = "独立回答を閉じる";
+    }
+    private Vector3 ViewerForward()
+    {
+        var horizontal = Vector3.ProjectOnPlane(xrCamera.transform.forward, Vector3.up);
+        return horizontal.sqrMagnitude > .0025f ? horizontal.normalized :
+            hasFollowTarget ? followForward : Vector3.forward;
+    }
+    private void FollowViewer(float deltaTime)
+    {
+        if (!IsReferenceOpen || !CanToggleReference || !hasFollowTarget || xrCamera == null) return;
+        var position = xrCamera.transform.position;
+        var forward = ViewerForward();
+        var toPanel = Vector3.ProjectOnPlane(transform.position - position, Vector3.up);
+        // Looking toward the open panel should never make it move out of the way.
+        bool turnedAway = Vector3.Angle(forward, followForward) > FollowTurnThreshold &&
+            Vector3.Angle(forward, toPanel) > 45f;
+        if ((position - followAnchor).sqrMagnitude > FollowMoveThreshold * FollowMoveThreshold || turnedAway)
+            SetFollowTarget(forward);
+
+        float step = 1f - Mathf.Exp(-FollowResponse * deltaTime);
+        ApplyReferencePose(Vector3.Lerp(transform.position, followPosition, step),
+            Quaternion.Slerp(transform.rotation, followRotation, step));
+    }
+    private void SetFollowTarget(Vector3 forward)
+    {
+        followAnchor = xrCamera.transform.position;
+        followForward = forward;
+        hasFollowTarget = true;
         Quaternion rotation = Quaternion.LookRotation(forward,Vector3.up);
         Vector3 right=rotation*Vector3.right;
         float horizontal=referenceOffset.x;
@@ -144,11 +183,14 @@ public class ReadonlyParticipantBoardView : MonoBehaviour
             if(!float.IsNegativeInfinity(edge))
                 horizontal=Mathf.Max(horizontal,edge + (Mathf.Min(2,DisplayedParticipantCount)*boardSize.x + (Mathf.Min(2,DisplayedParticipantCount)-1)*spacing.x)*canvasScale/2 + .08f);
         }
-        Vector3 position=xrCamera.transform.position + forward * referenceDistance + right * horizontal + Vector3.up * referenceOffset.y;
-        rotation=Quaternion.LookRotation(Vector3.ProjectOnPlane(position-xrCamera.transform.position,Vector3.up).normalized,Vector3.up);
-        transform.SetPositionAndRotation(position,rotation);
-        if (closeControl != null) { closeControl.position = transform.position + rotation * new Vector3(0,.70f,0); closeControl.rotation = rotation; closeControl.gameObject.SetActive(true); }
-        if (toggleLabel != null) toggleLabel.text = "独立回答を閉じる";
+        followPosition = followAnchor + forward * referenceDistance + right * horizontal + Vector3.up * referenceOffset.y;
+        followRotation = Quaternion.LookRotation(Vector3.ProjectOnPlane(followPosition - followAnchor, Vector3.up), Vector3.up);
+    }
+    private void ApplyReferencePose(Vector3 position, Quaternion rotation)
+    {
+        transform.SetPositionAndRotation(position, rotation);
+        if (closeControl != null)
+            closeControl.SetPositionAndRotation(position + rotation * new Vector3(0, .70f, 0), rotation);
     }
     private void EnsureControls()
     {

@@ -202,8 +202,27 @@ public static class ParticipantUIVerification
                             Check(((RectTransform)image.transform).anchoredPosition==Vector2.zero && ((RectTransform)image.transform).rect.height<=((RectTransform)image.transform.parent).rect.height-7,tag+" centered photo uses former ID area "+id);
                         }
                         var camera=a.scene.GetRootGameObjects().SelectMany(o=>o.GetComponentsInChildren<Camera>(true)).First(c=>c.CompareTag("MainCamera"));
-                        var position=a.view.transform.position;camera.transform.position+=Vector3.right*.2f;ParticipantVerificationSession.Call(a.view,"Update");
-                        Check(a.view.transform.position==position,tag+" reference remains world anchored when head moves");camera.transform.position-=Vector3.right*.2f;
+                        var cameraPosition = camera.transform.position;
+                        var position = a.view.transform.position;
+                        var follow = typeof(ReadonlyParticipantBoardView).GetMethod("FollowViewer", Flags);
+                        void AdvanceFollow() => follow.Invoke(a.view, new object[] { 1f / 60f });
+                        camera.transform.position += Vector3.right * .2f;
+                        AdvanceFollow();
+                        Check(a.view.transform.position == position, tag+" small head motion leaves reference anchored");
+                        var cameraRotation = camera.transform.rotation;
+                        camera.transform.rotation = Quaternion.AngleAxis(30f, Vector3.up) * cameraRotation;
+                        AdvanceFollow();
+                        Check(a.view.transform.position == position, tag+" glancing sideways leaves reference anchored");
+                        camera.transform.rotation = cameraRotation;
+                        camera.transform.position = cameraPosition + Vector3.right * .8f;
+                        AdvanceFollow();
+                        var target = Get<Vector3>(a.view, "followPosition");
+                        Check(a.view.transform.position != position && a.view.transform.position != target,
+                            tag+" walking triggers gradual reference motion");
+                        for (int step = 0; step < 120; step++) AdvanceFollow();
+                        Check(Vector3.Distance(a.view.transform.position, target) < .01f, tag+" reference settles at the new target");
+                        camera.transform.position = cameraPosition;
+                        ParticipantVerificationSession.Call(a.view, "PlaceInView");
                         var control=a.scene.GetRootGameObjects().Single(o=>o.name=="IndependentReferenceControls");
                         var launcher=control.transform.Find("ReferenceLauncher");
                         Check(launcher.GetComponents<UnityEngine.EventSystems.BaseRaycaster>().Length>0,tag+" launcher reuses XR UI raycaster types");
