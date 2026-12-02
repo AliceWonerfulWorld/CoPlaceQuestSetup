@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
 using TMPro;
 using UnityEngine;
 
@@ -27,6 +29,12 @@ public sealed class PilotCardSetController : MonoBehaviour
     [SerializeField] private Material cardBacking;
     private Vector3 originalPrivateScale, originalPrivatePosition;
     private bool privateTransformCaptured;
+    private readonly Dictionary<GameObject, string> sharedNames = new Dictionary<GameObject, string>();
+    private readonly Dictionary<GameObject, string> privateNames = new Dictionary<GameObject, string>();
+    private XRRayInteractor[] localRays;
+    private Camera viewer;
+    private RectTransform namePreview;
+    private TMP_Text previewText;
     public string NextSessionSetId => nextSessionSet.ToString();
     public string ActiveSetId { get; private set; } = "Development";
 
@@ -58,6 +66,18 @@ public sealed class PilotCardSetController : MonoBehaviour
             privateBoard.transform.position = position;
         }
         else { privateBoard.transform.localScale = originalPrivateScale; privateBoard.transform.position = originalPrivatePosition; }
+        HideNamePreview();
+        sharedNames.Clear();
+        privateNames.Clear();
+        if (localRays == null)
+        {
+            var roots = gameObject.scene.GetRootGameObjects();
+            viewer = roots.SelectMany(root => root.GetComponentsInChildren<Camera>(true))
+                .FirstOrDefault(camera => camera.CompareTag("MainCamera"));
+            localRays = roots.SelectMany(root => root.GetComponentsInChildren<XRRayInteractor>(true)).ToArray();
+            ImproveTierLabels(sharedZones[0].transform.root);
+            ImproveTierLabels(privateBoard.transform);
+        }
         // Release previous reservations (including cards that will be hidden).
         foreach (var zone in sharedZones.Concat(privateZones))
             foreach (var card in sharedCards.Select(c => c.gameObject).Concat(privateCards.Select(c => c.gameObject))) zone.ReleaseCard(card);
@@ -71,6 +91,8 @@ public sealed class PilotCardSetController : MonoBehaviour
                 sharedCards[i].name = data[i].id;
                 privateCards[i].name = "Private_" + data[i].id;
                 privateCards[i].ConfigureId(data[i].id);
+                sharedNames[sharedCards[i].gameObject] = data[i].displayName;
+                privateNames[privateCards[i].gameObject] = data[i].displayName;
                 SetVisual(sharedCards[i].gameObject, data[i], pilot);
                 SetVisual(privateCards[i].gameObject, data[i], pilot);
             }
@@ -88,6 +110,103 @@ public sealed class PilotCardSetController : MonoBehaviour
         ActiveSetId = setId;
         Debug.Log("[Pilot Cards] Session set " + setId + " / " + string.Join(",", ids), this);
     }
+    private static void ImproveTierLabels(Transform board)
+    {
+        foreach (var text in board.GetComponentsInChildren<TMP_Text>(true))
+        {
+            if (text.name == "TierCaption")
+            {
+                text.fontSize = text.transform.parent.name == "UnclassifiedRow" ? 37 : 42;
+                text.fontStyle = FontStyles.Bold;
+                text.color = new Color32(239, 246, 248, 255);
+                text.rectTransform.sizeDelta = new Vector2(280, 124);
+            }
+            else if (text.name == "TierLabel" && text.transform.parent.name != "UnclassifiedRow")
+            {
+                text.fontStyle = FontStyles.Bold;
+                text.color = new Color32(240, 248, 250, 255);
+            }
+        }
+    }
+
+    private void OnDisable() => HideNamePreview();
+
+    private void LateUpdate()
+    {
+        if (viewer == null || !viewer.isActiveAndEnabled || localRays == null)
+        {
+            HideNamePreview();
+            return;
+        }
+
+        var names = privateBoard.CanInteract ? privateNames :
+            normalSync.CanLocalEditSharedBoard ? sharedNames : null;
+        string candidate = null;
+        float nearest = float.PositiveInfinity;
+        if (names != null)
+        {
+            foreach (var ray in localRays)
+            {
+                if (ray == null || !ray.isActiveAndEnabled || ray.hasSelection ||
+                    !ray.TryGetCurrentRaycast(out var hit, out _, out _, out _, out bool uiClosest) ||
+                    uiClosest || !hit.HasValue || hit.Value.collider == null || hit.Value.distance >= nearest) continue;
+                var card = hit.Value.collider.attachedRigidbody;
+                if (card == null || !names.TryGetValue(card.gameObject, out string title) ||
+                    !card.TryGetComponent<Renderer>(out var renderer) || !renderer.enabled) continue;
+                nearest = hit.Value.distance;
+                candidate = title;
+            }
+        }
+        ShowNamePreview(candidate);
+    }
+
+    private void HideNamePreview()
+    {
+        if (namePreview != null && namePreview.gameObject.activeSelf) namePreview.gameObject.SetActive(false);
+    }
+
+    private void ShowNamePreview(string title)
+    {
+        if (string.IsNullOrEmpty(title))
+        {
+            HideNamePreview();
+            return;
+        }
+        if (namePreview == null) BuildNamePreview();
+        namePreview.SetPositionAndRotation(viewer.transform.TransformPoint(new Vector3(0, -.32f, 1.3f)), viewer.transform.rotation);
+        if (previewText.text != title) previewText.text = title;
+        if (!namePreview.gameObject.activeSelf) namePreview.gameObject.SetActive(true);
+    }
+
+    private void BuildNamePreview()
+    {
+        var panel = new GameObject("PointedCardName", typeof(RectTransform), typeof(Canvas), typeof(RoundedPanelGraphic));
+        namePreview = (RectTransform)panel.transform;
+        namePreview.SetParent(transform, false);
+        namePreview.localScale = Vector3.one * .001f;
+        namePreview.sizeDelta = new Vector2(620, 122);
+        panel.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
+        var surface = panel.GetComponent<RoundedPanelGraphic>();
+        surface.color = new Color32(18, 33, 43, 255);
+        surface.raycastTarget = false;
+
+        previewText = new GameObject("Name", typeof(RectTransform), typeof(TextMeshProUGUI)).GetComponent<TMP_Text>();
+        previewText.transform.SetParent(namePreview, false);
+        previewText.rectTransform.anchorMin = Vector2.zero;
+        previewText.rectTransform.anchorMax = Vector2.one;
+        previewText.rectTransform.offsetMin = new Vector2(22, 12);
+        previewText.rectTransform.offsetMax = new Vector2(-22, -12);
+        previewText.font = cardFont;
+        previewText.fontStyle = FontStyles.Bold;
+        previewText.fontSize = 58;
+        previewText.fontSizeMin = 40;
+        previewText.fontSizeMax = 58;
+        previewText.enableAutoSizing = true;
+        previewText.alignment = TextAlignmentOptions.Center;
+        previewText.color = new Color32(240, 248, 250, 255);
+        previewText.raycastTarget = false;
+    }
+
     private void SetVisual(GameObject target, Card card, bool pilot)
     {
         // Existing cards have one mesh renderer; keep original UV/material conventions.

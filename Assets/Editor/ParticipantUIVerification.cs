@@ -129,8 +129,24 @@ public static class ParticipantUIVerification
                         {
                             var row=canvas.transform.Find(tier=="Unclassified"?"UnclassifiedRow":"Tier"+tier+"Row");
                             Check(row.Find("TierCaption").gameObject.activeSelf && row.Find("TierCaption").GetComponent<TMP_Text>().enabled && row.Find("TierCaption").GetComponent<TMP_Text>().text.Replace("\n","")==ParticipantUIStyle.TierMeaning(tier),tag+" matching "+canvas.transform.parent.name+" rating "+tier);
+                            var caption = row.Find("TierCaption").GetComponent<TMP_Text>();
+                            Check(caption.fontSize >= 37 && (caption.fontStyle & FontStyles.Bold) != 0,
+                                tag+" distance-readable rating "+tier);
                         }
                     }
+                    var cardSet = a.components.OfType<PilotCardSetController>().Single();
+                    var showName = typeof(PilotCardSetController).GetMethod("ShowNamePreview", Flags);
+                    var titles = Get<Dictionary<GameObject, string>>(cardSet, "sharedNames").Values.ToArray();
+                    showName.Invoke(cardSet, new object[] { titles[0] });
+                    showName.Invoke(cardSet, new object[] { titles[1] });
+                    var preview = cardSet.transform.Find("PointedCardName");
+                    var nameText = preview.GetComponentInChildren<TMP_Text>();
+                    Check(preview.gameObject.activeSelf && nameText.text == titles[1] &&
+                        cardSet.GetComponentsInChildren<Canvas>(true).Count(c => c.name == "PointedCardName") == 1 &&
+                        preview.GetComponentsInChildren<UnityEngine.UI.Graphic>().All(graphic => !graphic.raycastTarget),
+                        tag+" pointing preview replaces the name in a single non-interactive panel");
+                    ParticipantVerificationSession.Call(cardSet, "LateUpdate");
+                    Check(!preview.gameObject.activeSelf, tag+" no active pointer hit hides name preview");
                     Check(MainCanvas(a).transform.Find("Hint").GetComponent<TMP_Text>().text==ParticipantUIStyle.SharedInstruction,tag+" common shared-task instruction in both modes");
                     Check(people.All(e=>!e.components.OfType<ExperimentResultUI>().Single().IsVisible),tag+" no completion panel before confirmation");
                     var management=host.session.GetComponent<SessionResetUI>(); management.Refresh();
@@ -151,6 +167,15 @@ public static class ParticipantUIVerification
                         if(count==2 && set=="A") Capture(a,"independent",a.privateBoard.transform,2.2f);
                         foreach(var e in people) foreach(string id in ids) Check(e.privateBoard.TryPlaceCard(id,e==a?"A":"B"),tag+" classify "+e.net.ClientNo+"/"+id);
                         ParticipantVerificationSession.Tick(group,3);
+                        if (count == 2)
+                        {
+                            a.Peer(people[1].net.ClientNo, FinalAgreementManager.HeldVariable,
+                                SessionVariableTransport.Encode(a.session, ids[0]));
+                            ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
+                            Check(a.placements.GetCard(ids[0]).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true &&
+                                a.privateBoard.GetComponentsInChildren<Transform>(true).All(t => t.name != "CardGrabFeedback"),
+                                tag+" independent phase does not display reported grab");
+                        }
                         Check(people.All(e=>!e.reveal.HasRevealed && e.submission.CanSubmit),tag+" completing cards alone never reveals");
                         Check(a.submission.TrySubmit(),tag+" submit");ParticipantVerificationSession.Tick(group,1);
                         Check(!a.privateBoard.CanInteract && Get<TMP_Text>(ui,"label").text=="提出を取り消す",tag+" Submit locks answers and has distinct label");
@@ -167,15 +192,6 @@ public static class ParticipantUIVerification
                         var panel=a.view.transform.Find("ReadonlyMiniBoards");
                         Check(panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.name=="CriteriaLegend" && t.text==ParticipantUIStyle.CriteriaLegend(count>1)),tag+" reference uses same rating legend without reducing images");
                         Check(panel.GetComponentsInChildren<UnityEngine.UI.Selectable>(true).Length==0 && panel.GetComponentsInChildren<Collider>(true).Length==0,tag+" answer content has no interactions");
-                        if (count == 2)
-                        {
-                            a.Peer(people[1].net.ClientNo, FinalAgreementManager.HeldVariable,
-                                SessionVariableTransport.Encode(a.session, ids[0]));
-                            ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
-                            Check(a.placements.GetCard(ids[0]).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true &&
-                                a.privateBoard.GetComponentsInChildren<Transform>(true).All(t => t.name != "CardGrabFeedback"),
-                                tag+" independent phase does not display reported grab");
-                        }
                         Check(panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.text.Contains("あなた")) && !panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.text.Contains("Client")),tag+" local identity without technical IDs");
                         Check(!panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.name=="CardId" || ids.Contains(t.text)),tag+" reference Card IDs never rendered");
                         var expectedVisuals=Get<ReadonlyParticipantBoardView.CardVisual[]>(a.view,"cardVisuals").ToDictionary(v=>v.cardId);
@@ -205,22 +221,6 @@ public static class ParticipantUIVerification
                     else Check(people.All(e=>!e.view.ToggleReference()),tag+" Normal has no reference operation");
                     a.agreement.ToggleLocalReady();ParticipantVerificationSession.Call(a.components.OfType<FinalAgreementUI>().Single(),"Update");
                     Check(!a.agreement.IsLocalReady && Get<TMP_Text>(a.components.OfType<FinalAgreementUI>().Single(),"statusText").text.Contains("未分類"),tag+" unclassified agreement rejection explained in Japanese");
-                    bool TaggedPlacement(ProposedRevealVerification.Endpoint sender, string id) =>
-                        (bool)typeof(NormalPlacementSync).GetMethod("SendPlacement", Flags, null,
-                            new[] { typeof(string), typeof(string), typeof(bool) }, null)
-                            .Invoke(sender.placements, new object[] { id, "C", true });
-                    ParticipantVerificationSession.Set(a.net, "_deviceId", "card-regression-device-a");
-                    Check(ids.Length == 8, tag+" all eight experimental cards are active");
-                    foreach(string id in ids) Check(TaggedPlacement(a, id),tag+" shared placement works with reference open "+id);
-                    string placementKey = "normalPlacement_" + ids[0];
-                    string versionKey = "normalPlacementVersion_" + ids[0];
-                    string taggedWire = a.net.GetGlobalVariable(placementKey);
-                    string untaggedWire = SessionVariableTransport.Encode(a.session, "C");
-                    int taggedBytes = System.Text.Encoding.UTF8.GetByteCount(taggedWire);
-                    int untaggedBytes = System.Text.Encoding.UTF8.GetByteCount(untaggedWire);
-                    Check(JObject.Parse(untaggedWire).Property("operation") == null &&
-                        taggedBytes > untaggedBytes && taggedBytes <= 1024 &&
-                        SessionVariableTransport.Decode(a.session, taggedWire) == "C",
                     if (count == 2)
                     {
                         var b = people[1];
@@ -305,6 +305,22 @@ public static class ParticipantUIVerification
                             GrabLabel(b, firstCard) == "" && GrabLabel(b, secondCard) == "",
                             tag+" full release restores original presentation");
                     }
+                    bool TaggedPlacement(ProposedRevealVerification.Endpoint sender, string id) =>
+                        (bool)typeof(NormalPlacementSync).GetMethod("SendPlacement", Flags, null,
+                            new[] { typeof(string), typeof(string), typeof(bool) }, null)
+                            .Invoke(sender.placements, new object[] { id, "C", true });
+                    ParticipantVerificationSession.Set(a.net, "_deviceId", "card-regression-device-a");
+                    Check(ids.Length == 8, tag+" all eight experimental cards are active");
+                    foreach(string id in ids) Check(TaggedPlacement(a, id),tag+" shared placement works with reference open "+id);
+                    string placementKey = "normalPlacement_" + ids[0];
+                    string versionKey = "normalPlacementVersion_" + ids[0];
+                    string taggedWire = a.net.GetGlobalVariable(placementKey);
+                    string untaggedWire = SessionVariableTransport.Encode(a.session, "C");
+                    int taggedBytes = System.Text.Encoding.UTF8.GetByteCount(taggedWire);
+                    int untaggedBytes = System.Text.Encoding.UTF8.GetByteCount(untaggedWire);
+                    Check(JObject.Parse(untaggedWire).Property("operation") == null &&
+                        taggedBytes > untaggedBytes && taggedBytes <= 1024 &&
+                        SessionVariableTransport.Decode(a.session, taggedWire) == "C",
                         tag+" tagged placement bytes "+taggedBytes+" / untagged "+untaggedBytes);
                     ParticipantVerificationSession.Tick(group,4);
                     if(count==2 && set=="A") Capture(a,mode==ExperimentManager.ExperimentMode.Normal?"shared-normal":"shared-proposed",MainCanvas(a).transform.parent,2.2f);
@@ -327,6 +343,9 @@ public static class ParticipantUIVerification
                             tag+" tag-only update preserves existing agreement and revision");
                     }
                     foreach(var e in people.Skip(1)) e.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(group,6);
+                    Check(people.All(e => e.placements.CardIds.All(id =>
+                        e.placements.GetCard(id).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true)),
+                        tag+" confirmed result has no grab feedback");
                     Check(people.All(e=>e.agreement.IsBoardConfirmed && e.components.OfType<ExperimentResultUI>().Single().IsVisible),tag+" final agreement and Japanese Result");
                     Check(people.All(e=>e.components.OfType<ExperimentResultUI>().Single().GetComponentsInChildren<UnityEngine.UI.Button>().Length==0),tag+" participant Result has no management button");
                     Check(people.All(e=>!e.view.IsReferenceOpen && !e.view.CanToggleReference && !e.view.ToggleReference()),tag+" completion closes reference and disables reopening");
@@ -343,9 +362,6 @@ public static class ParticipantUIVerification
                     string folder=logger.SessionDirectory(host.session.CurrentSessionId);
                     Check(logger.FinalSaveStatus=="保存済み" && ExperimentCsvLogStore.ReadCsv(Path.Combine(folder,"final_placements.csv")).Count==ids.Length+1,tag+" final CSV saved");
                     string boardWire = host.net.GetGlobalVariable(FinalAgreementManager.BoardVariable);
-                    Check(people.All(e => e.placements.CardIds.All(id =>
-                        e.placements.GetCard(id).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true)),
-                        tag+" confirmed result has no grab feedback");
                     int boardBytes = System.Text.Encoding.UTF8.GetByteCount(boardWire);
                     Check(boardBytes <= 1024 && host.agreement.IsBoardConfirmed &&
                         host.agreement.GetFinalPlacements().Count == 8, tag+" atomic eight-card Board uses "+boardBytes+" UTF-8 bytes");
