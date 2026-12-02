@@ -110,6 +110,16 @@ public static class ParticipantUIVerification
                     closeGuide.onClick.Invoke();
                     Check(lobbyIntro.gameObject.activeInHierarchy && !guide.gameObject.activeSelf, tag+" close returns to original Lobby");
                     openGuide.onClick.Invoke();
+                    if (count == 2)
+                    {
+                        string lobbyCard = a.placements.CardIds.First();
+                        a.Peer(people[1].net.ClientNo, FinalAgreementManager.HeldVariable,
+                            SessionVariableTransport.Encode(a.session, lobbyCard));
+                        ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
+                        Check(people.All(peer => peer.placements.CardIds.All(id =>
+                            peer.placements.GetCard(id).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true)),
+                            tag+" Lobby and Reset retain no grab feedback even with a report");
+                    }
                     Check(host.lobby.StartExperiment(),tag+" prepared session starts without extra task confirmation");
                     foreach(var peer in people)ProposedRevealVerification.Deliver(host,peer);ParticipantVerificationSession.Tick(group,4);
                     Check(!lobbyContent.activeSelf && !guide.gameObject.activeSelf, tag+" accepted Start hides number and closes guide");
@@ -157,6 +167,15 @@ public static class ParticipantUIVerification
                         var panel=a.view.transform.Find("ReadonlyMiniBoards");
                         Check(panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.name=="CriteriaLegend" && t.text==ParticipantUIStyle.CriteriaLegend(count>1)),tag+" reference uses same rating legend without reducing images");
                         Check(panel.GetComponentsInChildren<UnityEngine.UI.Selectable>(true).Length==0 && panel.GetComponentsInChildren<Collider>(true).Length==0,tag+" answer content has no interactions");
+                        if (count == 2)
+                        {
+                            a.Peer(people[1].net.ClientNo, FinalAgreementManager.HeldVariable,
+                                SessionVariableTransport.Encode(a.session, ids[0]));
+                            ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
+                            Check(a.placements.GetCard(ids[0]).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true &&
+                                a.privateBoard.GetComponentsInChildren<Transform>(true).All(t => t.name != "CardGrabFeedback"),
+                                tag+" independent phase does not display reported grab");
+                        }
                         Check(panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.text.Contains("あなた")) && !panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.text.Contains("Client")),tag+" local identity without technical IDs");
                         Check(!panel.GetComponentsInChildren<TMP_Text>(true).Any(t=>t.name=="CardId" || ids.Contains(t.text)),tag+" reference Card IDs never rendered");
                         var expectedVisuals=Get<ReadonlyParticipantBoardView.CardVisual[]>(a.view,"cardVisuals").ToDictionary(v=>v.cardId);
@@ -202,6 +221,90 @@ public static class ParticipantUIVerification
                     Check(JObject.Parse(untaggedWire).Property("operation") == null &&
                         taggedBytes > untaggedBytes && taggedBytes <= 1024 &&
                         SessionVariableTransport.Decode(a.session, taggedWire) == "C",
+                    if (count == 2)
+                    {
+                        var b = people[1];
+                        Check(a.view.GetComponentsInChildren<Transform>(true).All(t => t.name != "CardGrabFeedback"),
+                            tag+" independent answer reference has no grab feedback");
+                        string GrabLabel(ProposedRevealVerification.Endpoint peer, string id)
+                        {
+                            var display = peer.placements.GetCard(id).transform.Find("CardGrabFeedback");
+                            return display != null && display.gameObject.activeInHierarchy
+                                ? display.GetComponentInChildren<TMP_Text>().text : "";
+                        }
+                        var selected = typeof(UnityEngine.XR.Interaction.Toolkit.Interactables.XRBaseInteractable)
+                            .GetProperty("isSelected", Flags);
+                        void Select(ProposedRevealVerification.Endpoint peer, string id, bool held) =>
+                            selected.SetValue(peer.placements.GetCard(id)
+                                .GetComponent<UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable>(), held);
+
+                        string firstCard = ids[0], secondCard = ids[1];
+                        Check(GrabLabel(a, firstCard) == "" && GrabLabel(b, firstCard) == "", tag+" no feedback before grabbing");
+                        var card = a.placements.GetCard(firstCard);
+                        var originalBounds = card.GetComponent<Renderer>().bounds;
+                        int originalColliders = card.GetComponentsInChildren<Collider>(true).Length;
+                        Select(a, firstCard, true);
+                        ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
+                        Check(GrabLabel(a, firstCard) == "自分が操作中" && GrabLabel(b, firstCard) == "",
+                            tag+" local selection is shown before network delivery");
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Check(GrabLabel(b, firstCard) == "相手が操作中", tag+" receiver shows peer grab");
+                        var feedback = card.transform.Find("CardGrabFeedback");
+                        Check(feedback.GetComponentsInChildren<UnityEngine.UI.Graphic>().All(g => !g.raycastTarget) &&
+                            feedback.GetComponentsInChildren<UnityEngine.EventSystems.BaseRaycaster>().Length == 0 &&
+                            card.GetComponentsInChildren<Collider>(true).Length == originalColliders &&
+                            card.GetComponent<Renderer>().bounds == originalBounds &&
+                            feedback.GetComponentInChildren<TMP_Text>().font.HasCharacters("自分が操作中相手が操作中2人が操作中"),
+                            tag+" feedback has glyphs and does not change interaction or bounds");
+
+                        var resizeBadge = typeof(CardTierDetector).GetMethod("UpdateGrabBadgeSize", Flags);
+                        var badge = (RectTransform)feedback.Find("Badge");
+                        void ResizeAt(float distance) => resizeBadge.Invoke(card,
+                            new object[] { feedback.position - feedback.forward * distance });
+                        ResizeAt(.5f);
+                        float nearScale = badge.localScale.x;
+                        ResizeAt(1.5f);
+                        Check(Mathf.Approximately(nearScale, 1f) && Mathf.Approximately(badge.localScale.x, 2f) &&
+                            badge.anchoredPosition.y - badge.rect.height * badge.localScale.y * .5f > ((RectTransform)feedback).rect.height * .5f,
+                            tag+" distance enlarges only the badge and keeps it above the card");
+                        ResizeAt(5f);
+                        Check(Mathf.Approximately(badge.localScale.x, 3.2f), tag+" distant badge scale is capped");
+                        ResizeAt(.5f);
+
+                        Select(b, secondCard, true);
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Check(GrabLabel(a, firstCard) == "自分が操作中" && GrabLabel(a, secondCard) == "相手が操作中" &&
+                            GrabLabel(b, firstCard) == "相手が操作中" && GrabLabel(b, secondCard) == "自分が操作中",
+                            tag+" separate cards show opposite participant perspectives");
+                        Select(b, secondCard, false);
+                        Select(b, firstCard, true);
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Check(GrabLabel(a, firstCard) == "2人が操作中" && GrabLabel(b, firstCard) == "2人が操作中",
+                            tag+" same-card reports show both participants");
+                        if (set == "A" && mode == ExperimentManager.ExperimentMode.Normal)
+                            Capture(a, "shared-card-grab-feedback", card.transform, .26f);
+                        Select(a, firstCard, false);
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Check(GrabLabel(a, firstCard) == "相手が操作中" && GrabLabel(b, firstCard) == "自分が操作中",
+                            tag+" releasing one grip leaves the other participant's indication");
+
+                        a.net.OnAvatarDisconnected.Invoke(b.net.ClientNo);
+                        ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
+                        Check(GrabLabel(a, firstCard) == "", tag+" disconnect removes remote indication");
+                        a.Peer(b.net.ClientNo, FinalAgreementManager.HeldVariable, SessionVariableTransport.Encode(a.session, secondCard));
+                        ParticipantVerificationSession.Call(a.agreement, "LateUpdate");
+                        Check(GrabLabel(a, secondCard) == "", tag+" reconnect ignores held reports until release baseline");
+                        Select(b, firstCard, false);
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Select(b, secondCard, true);
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Check(GrabLabel(a, secondCard) == "相手が操作中", tag+" subsequent fresh grab is shown");
+                        Select(b, secondCard, false);
+                        ParticipantVerificationSession.Tick(group, 2);
+                        Check(GrabLabel(a, firstCard) == "" && GrabLabel(a, secondCard) == "" &&
+                            GrabLabel(b, firstCard) == "" && GrabLabel(b, secondCard) == "",
+                            tag+" full release restores original presentation");
+                    }
                         tag+" tagged placement bytes "+taggedBytes+" / untagged "+untaggedBytes);
                     ParticipantVerificationSession.Tick(group,4);
                     if(count==2 && set=="A") Capture(a,mode==ExperimentManager.ExperimentMode.Normal?"shared-normal":"shared-proposed",MainCanvas(a).transform.parent,2.2f);
@@ -240,6 +343,9 @@ public static class ParticipantUIVerification
                     string folder=logger.SessionDirectory(host.session.CurrentSessionId);
                     Check(logger.FinalSaveStatus=="保存済み" && ExperimentCsvLogStore.ReadCsv(Path.Combine(folder,"final_placements.csv")).Count==ids.Length+1,tag+" final CSV saved");
                     string boardWire = host.net.GetGlobalVariable(FinalAgreementManager.BoardVariable);
+                    Check(people.All(e => e.placements.CardIds.All(id =>
+                        e.placements.GetCard(id).transform.Find("CardGrabFeedback")?.gameObject.activeSelf != true)),
+                        tag+" confirmed result has no grab feedback");
                     int boardBytes = System.Text.Encoding.UTF8.GetByteCount(boardWire);
                     Check(boardBytes <= 1024 && host.agreement.IsBoardConfirmed &&
                         host.agreement.GetFinalPlacements().Count == 8, tag+" atomic eight-card Board uses "+boardBytes+" UTF-8 bytes");

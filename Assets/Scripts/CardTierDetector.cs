@@ -37,6 +37,96 @@ public class CardTierDetector : MonoBehaviour, UnityEngine.XR.Interaction.Toolki
     private bool normalConfirmationLocked;
     private bool grabWasEnabled;
     public bool CanConfirmNormalPlacement => grabInteractable != null && !grabInteractable.isSelected;
+    internal bool IsLocallyGrabbed => grabInteractable != null && grabInteractable.isSelected;
+
+    private static readonly string[] GrabLabels = { "", "自分が操作中", "相手が操作中", "2人が操作中" };
+    private static readonly Color32[] GrabColors = {
+        new Color32(), new Color32(101, 169, 237, 255), new Color32(244, 185, 102, 255),
+        new Color32(194, 164, 234, 255)
+    };
+    private RectTransform grabFeedback;
+    private UnityEngine.UI.Graphic[] grabAccents;
+    private RoundedPanelGraphic grabBadge;
+    private TMPro.TMP_Text grabLabel;
+    private Renderer cardRenderer;
+    private int grabState;
+
+    internal void SetGrabFeedback(bool local, bool remote)
+    {
+        int state = (local ? 1 : 0) | (remote ? 2 : 0);
+        if (state != 0 && (!isActiveAndEnabled || cardRenderer == null || !cardRenderer.enabled)) state = 0;
+        if (state == grabState) return;
+        grabState = state;
+        if (state != 0 && grabFeedback == null) BuildGrabFeedback();
+        if (grabFeedback == null) return;
+        grabFeedback.gameObject.SetActive(state != 0);
+        if (state == 0) return;
+        var color = GrabColors[state];
+        foreach (var accent in grabAccents) accent.color = color;
+        grabBadge.color = Color.Lerp(new Color32(15, 25, 31, 255), color, .12f);
+        grabLabel.text = GrabLabels[state];
+        grabLabel.color = new Color32(240, 246, 249, 255);
+    }
+
+    private void BuildGrabFeedback()
+    {
+        var mesh = GetComponent<MeshFilter>();
+        if (mesh == null || mesh.sharedMesh == null) return;
+        var bounds = mesh.sharedMesh.bounds;
+        var scale = transform.lossyScale;
+        float width = 1000 * Mathf.Abs(scale.x * bounds.size.x);
+        float height = 1000 * Mathf.Abs(scale.y * bounds.size.y);
+        if (width <= 0 || height <= 0 || Mathf.Abs(scale.z) <= 0) return;
+        grabFeedback = FeedbackRect("CardGrabFeedback", transform, Vector2.zero, new Vector2(width, height));
+        grabFeedback.localPosition = new Vector3(bounds.center.x, bounds.center.y, bounds.min.z - .003f / Mathf.Abs(scale.z));
+        grabFeedback.localScale = new Vector3(.001f / Mathf.Abs(scale.x), .001f / Mathf.Abs(scale.y), .001f / Mathf.Abs(scale.z));
+        grabFeedback.gameObject.AddComponent<Canvas>().renderMode = RenderMode.WorldSpace;
+
+        const float stroke = 3, arm = 25;
+        float x = width * .5f + 3;
+        float y = height * .5f + 3;
+        grabAccents = new UnityEngine.UI.Graphic[9];
+        for (int corner = 0; corner < 4; corner++)
+        {
+            float side = corner % 2 == 0 ? -1 : 1;
+            float edge = corner < 2 ? 1 : -1;
+            grabAccents[corner * 2] = FeedbackImage("CornerHorizontal", grabFeedback,
+                new Vector2(side * (x - (arm - stroke) * .5f), edge * y), new Vector2(arm, stroke));
+            grabAccents[corner * 2 + 1] = FeedbackImage("CornerVertical", grabFeedback,
+                new Vector2(side * x, edge * (y - arm * .5f)), new Vector2(stroke, arm - stroke));
+        }
+        grabBadge = FeedbackRect("Badge", grabFeedback, new Vector2(0, height * .5f + 25), new Vector2(176, 36))
+            .gameObject.AddComponent<RoundedPanelGraphic>();
+        grabBadge.raycastTarget = false;
+        var dot = FeedbackRect("StatusDot", grabBadge.transform, new Vector2(-67, 0), new Vector2(9, 9))
+            .gameObject.AddComponent<RoundedPanelGraphic>();
+        dot.raycastTarget = false;
+        grabAccents[8] = dot;
+        grabLabel = FeedbackRect("Label", grabBadge.transform, new Vector2(9, 0), new Vector2(144, 36))
+            .gameObject.AddComponent<TMPro.TextMeshProUGUI>();
+        grabLabel.raycastTarget = false;
+        grabLabel.font = ParticipantUIStyle.Font;
+        grabLabel.fontSize = 22;
+        grabLabel.fontStyle = TMPro.FontStyles.Bold;
+        grabLabel.alignment = TMPro.TextAlignmentOptions.Center;
+    }
+
+    private static UnityEngine.UI.Image FeedbackImage(string name, Transform parent, Vector2 position, Vector2 size)
+    {
+        var image = FeedbackRect(name, parent, position, size).gameObject.AddComponent<UnityEngine.UI.Image>();
+        image.raycastTarget = false;
+        return image;
+    }
+
+    private static RectTransform FeedbackRect(string name, Transform parent, Vector2 position, Vector2 size)
+    {
+        var rect = (RectTransform)new GameObject(name, typeof(RectTransform)).transform;
+        rect.SetParent(parent, false);
+        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .5f);
+        rect.anchoredPosition = position;
+        rect.sizeDelta = size;
+        return rect;
+    }
 
     public void SetNormalConfirmationLock(bool locked, TierZone finalZone)
     {
@@ -80,6 +170,7 @@ public class CardTierDetector : MonoBehaviour, UnityEngine.XR.Interaction.Toolki
     {
         if (rb != null) return;
         rb = GetComponent<Rigidbody>();
+        cardRenderer = GetComponent<Renderer>();
         grabInteractable = GetComponent<XRGrabInteractable>();
 
         grabInteractable.selectFilters.Add(this);
@@ -107,7 +198,27 @@ public class CardTierDetector : MonoBehaviour, UnityEngine.XR.Interaction.Toolki
         rb.isKinematic = false;
     }
 
-    private void LateUpdate() => UpdateDragFeedback(grabInteractable != null && grabInteractable.isSelected);
+    private void LateUpdate()
+    {
+        UpdateDragFeedback(grabInteractable != null && grabInteractable.isSelected);
+        if (grabState == 0 || grabBadge == null) return;
+        var viewer = Camera.main;
+        if (viewer != null && viewer.gameObject.scene == gameObject.scene)
+            UpdateGrabBadgeSize(viewer.transform.position);
+    }
+
+    private void UpdateGrabBadgeSize(Vector3 viewerPosition)
+    {
+        // Keep the label's angular size roughly steady over the board's working distances.
+        const float referenceDistance = .75f;
+        const float maxScale = 3.2f;
+        float distance = Vector3.Distance(viewerPosition, grabFeedback.position);
+        float scale = Mathf.Clamp(distance / referenceDistance, 1f, maxScale);
+        var rect = grabBadge.rectTransform;
+        rect.localScale = Vector3.one * scale;
+        // Keep the lower edge above the card as the badge grows.
+        rect.anchoredPosition = new Vector2(0, grabFeedback.rect.height * .5f + 7 + rect.rect.height * .5f * scale);
+    }
     private void UpdateDragFeedback(bool held)
     {
         TierZone target = held && CanDrag ? FindDropZone() : null;
@@ -125,7 +236,11 @@ public class CardTierDetector : MonoBehaviour, UnityEngine.XR.Interaction.Toolki
         if (grabInteractable != null && grabInteractable.isSelected && grabInteractable.interactionManager != null)
             grabInteractable.interactionManager.CancelInteractableSelection((IXRSelectInteractable)grabInteractable);
     }
-    private void OnDisable() => CancelDrag();
+    private void OnDisable()
+    {
+        SetGrabFeedback(false, false);
+        CancelDrag();
+    }
     private void OnApplicationFocus(bool focused) { if (!focused) CancelDrag(); }
     private void OnApplicationPause(bool paused) { if (paused) CancelDrag(); }
     private TierZone FindDropZone()

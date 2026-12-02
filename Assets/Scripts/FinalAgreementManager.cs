@@ -24,6 +24,9 @@ public class FinalAgreementManager : MonoBehaviour
     private string pendingReady;
     private float nextPublishAttempt;
     private readonly Dictionary<string, string> finalPlacements = new Dictionary<string, string>();
+    private readonly Dictionary<int, string[]> remoteGrabReports = new Dictionary<int, string[]>();
+    private readonly HashSet<int> awaitingReleasedReport = new HashSet<int>();
+    private readonly HashSet<string> remoteGrabCards = new HashSet<string>();
     public event Action OnStatusChanged;
     public event Action<IReadOnlyDictionary<string, string>> OnBoardConfirmed;
     public IReadOnlyCollection<string> ExpectedCardIds => placementSync.CardIds;
@@ -100,9 +103,11 @@ public class FinalAgreementManager : MonoBehaviour
         if (network != null)
         {
             network.OnReady.RemoveListener(OnReady);
+            network.OnAvatarDisconnected.RemoveListener(OnGrabPeerDisconnected);
             network.OnGlobalVariableChanged.RemoveListener(OnGlobalChanged);
             network.OnClientVariableChanged.RemoveListener(OnClientChanged);
         }
+        ClearGrabFeedback();
         network = null; networkWasReady = false; pendingReady = null;
     }
     private void Subscribe()
@@ -111,12 +116,14 @@ public class FinalAgreementManager : MonoBehaviour
         network = netSyncManager != null ? netSyncManager : NetSyncManager.Instance;
         if (network == null) return;
         network.OnReady.AddListener(OnReady);
+        network.OnAvatarDisconnected.AddListener(OnGrabPeerDisconnected);
         network.OnGlobalVariableChanged.AddListener(OnGlobalChanged);
         network.OnClientVariableChanged.AddListener(OnClientChanged);
         if (network.IsReady) OnReady();
     }
     private void OnReady()
     {
+        ClearGrabFeedback();
         if (SessionResetting || network == null || !network.IsReady) return;
         networkWasReady = true; lastFingerprint = null; lastHeld = null; pendingReady = null;
         IsBoardConfirmed = false; finalPlacements.Clear(); sessionId = "initial";
@@ -157,6 +164,7 @@ public class FinalAgreementManager : MonoBehaviour
     }
     private void LateUpdate()
     {
+        RefreshGrabFeedback();
         if (SessionResetting || !IsAgreementPhase || network == null || !network.IsReady) return;
         participantRegistry.RefreshParticipants();
         int ready = 0; foreach (int client in Participants) if (IsParticipantReady(client)) ready++;
@@ -289,6 +297,75 @@ public class FinalAgreementManager : MonoBehaviour
         held.Sort(StringComparer.Ordinal); string value = held.Count == 0 ? "none" : string.Join(",", held);
         if (lastHeld != value && SessionVariableTransport.SetClientVariable(network, sessionManager, HeldVariable, value)) lastHeld = value;
     }
+    private bool grabFeedbackWasActive;
+    private bool CanShowGrabFeedback => IsAgreementPhase && !IsBoardConfirmed &&
+        sessionManager != null && sessionManager.Lobby != null && sessionManager.Lobby.IsExperimentStarted &&
+        participantRegistry != null && participantRegistry.CanOperateInSession(sessionManager);
+
+    private void OnGrabPeerDisconnected(int client)
+    {
+        remoteGrabReports.Remove(client);
+        awaitingReleasedReport.Add(client);
+    }
+
+    private void ObserveRemoteGrab(int client, string raw)
+    {
+        if (!CanShowGrabFeedback || client == LocalClientNo) return;
+        remoteGrabReports.Remove(client);
+        string report = SessionVariableTransport.Decode(sessionManager, raw);
+        if (report == "none")
+        {
+            awaitingReleasedReport.Remove(client);
+            return;
+        }
+        if (!awaitingReleasedReport.Contains(client) && !string.IsNullOrEmpty(report) &&
+            network.GetClientVariable(ExperimentParticipantRegistry.RoleVariable, client) == "Participant")
+            remoteGrabReports[client] = report.Split(',');
+    }
+
+    private void RefreshGrabFeedback()
+    {
+        if (!CanShowGrabFeedback)
+        {
+            if (grabFeedbackWasActive) ClearGrabFeedback();
+            return;
+        }
+
+        grabFeedbackWasActive = true;
+        remoteGrabCards.Clear();
+        if (remoteGrabReports.Count != 0)
+        {
+            var alive = new HashSet<int>(network.GetAliveClients(includeStealthClients: true));
+            // Remove stale reports rather than allowing them to reappear with the same ClientNo.
+            foreach (var client in new List<int>(remoteGrabReports.Keys))
+            {
+                if (!alive.Contains(client))
+                {
+                    OnGrabPeerDisconnected(client);
+                    continue;
+                }
+                if (participantRegistry.IsRegisteredParticipant(client))
+                    remoteGrabCards.UnionWith(remoteGrabReports[client]);
+            }
+        }
+        foreach (string id in placementSync.CardIds)
+        {
+            var card = placementSync.GetCard(id);
+            card.SetGrabFeedback(card.IsLocallyGrabbed, remoteGrabCards.Contains(id));
+        }
+    }
+
+    private void ClearGrabFeedback()
+    {
+        grabFeedbackWasActive = false;
+        remoteGrabReports.Clear();
+        awaitingReleasedReport.Clear();
+        remoteGrabCards.Clear();
+        if (placementSync == null) return;
+        foreach (string id in placementSync.CardIds)
+            placementSync.GetCard(id)?.SetGrabFeedback(false, false);
+    }
+
     private void OnGlobalChanged(string name, string oldValue, string newValue)
     {
         if (SessionResetting) return;
@@ -314,6 +391,9 @@ public class FinalAgreementManager : MonoBehaviour
     }
     private void OnClientChanged(int client, string name, string oldValue, string newValue)
     {
+        if (name == HeldVariable) ObserveRemoteGrab(client, newValue);
+        if (name == ExperimentParticipantRegistry.RoleVariable && newValue != "Participant")
+            remoteGrabReports.Remove(client);
         if (name == ReadyVariable || name == HeldVariable || name == ExperimentParticipantRegistry.RoleVariable) Changed();
     }
     private void RestoreBoard(string value)
@@ -349,6 +429,7 @@ public class FinalAgreementManager : MonoBehaviour
         for (int i = 0; i < record.participants.Length; i++) if (record.participants[i] <= 0 || !peers.Add(record.participants[i])) return;
         // This atomic final snapshot is the Room result, including for late joins.
         bool first = !IsBoardConfirmed || sessionId != record.sessionId;
+        ClearGrabFeedback();
         sessionId = record.sessionId; IsBoardConfirmed = true; finalPlacements.Clear(); foreach (var pair in snapshot) finalPlacements.Add(pair.Key, pair.Value);
         pendingReady = null; StatusMessage = "Board confirmed";
         placementSync.SetBoardConfirmation(finalPlacements, true);
@@ -362,6 +443,7 @@ public class FinalAgreementManager : MonoBehaviour
     }
     public void ResetLocalSession(string id)
     {
+        ClearGrabFeedback();
         sessionId = id; IsBoardConfirmed = false; finalPlacements.Clear(); pendingReady = null;
         lastFingerprint = lastHeld = lastStatus = null; publishRequested = false; nextPublishAttempt = 0;
         StatusMessage = ""; networkWasReady = false;
