@@ -74,6 +74,7 @@ public static class ExperimenterUISimplificationVerification
                 }
                 if(type=="Main"&&count==2)
                 {
+                    ExperimenterControlPanelVerification.Capture(host,"dashboard-01-binding",1920,1080);
                     ExperimenterControlPanelVerification.Capture(host,"simplified-main-unconfirmed");
                     Button("Details").onClick.Invoke();ui.Refresh();Check(canvas.transform.Find("Advanced").gameObject.activeSelf&&!basic.gameObject.activeSelf,tag+" details opens without a competing basic panel");
                     Check(canvas.transform.Find("Advanced/ManualPair").GetComponent<TMP_InputField>()!=null,tag+" manual IDs are available in details");
@@ -104,6 +105,8 @@ public static class ExperimenterUISimplificationVerification
                     var reading = canvas.transform.Find("Monitoring/ReadOnlyStatus").GetComponent<TMP_Text>();
                     Check(reading.text.Contains(independent ? "独立回答中" : "共同分類中"),
                         tag+" monitor follows " + (independent ? "private" : "shared") + " phase");
+                    if(type=="Main"&&count==2&&independent)
+                        ExperimenterControlPanelVerification.Capture(host,"dashboard-03-independent",1440,900);
                     if(independent)
                     {
                         foreach(var person in people)foreach(string id in person.answers.AnswerCardIds)Check(person.privateBoard.TryPlaceCard(id,"B"),tag+" independent "+person.net.ClientNo+"/"+id);
@@ -111,9 +114,15 @@ public static class ExperimenterUISimplificationVerification
                     }
                     foreach(string id in people[0].placements.CardIds)Check(people[0].placements.SendPlacement(id,"C"),tag+" shared "+id);
                     ParticipantVerificationSession.Tick(group,4); ui.Refresh();
-                    Check(reading.text.Contains("共同分類中") && reading.text.Contains("C　") &&
-                        reading.text.Contains(people[0].placements.GetCard(people[0].placements.CardIds.First()).GetComponent<PilotCardFace>().EventName.text),
-                        tag+" monitor lists synchronized cards by tier");
+                    var tierC=canvas.transform.Find("Monitoring/TierTable/TierRow2");
+                    var tiles=tierC.GetComponentsInChildren<TMP_Text>().Where(text=>text.name=="CardName").ToArray();
+                    Check(reading.text.Contains("共同分類中") && tiles.Length==8 &&
+                        tiles.Select(text=>text.text).Contains(people[0].placements.GetCard(people[0].placements.CardIds.First()).GetComponent<PilotCardFace>().EventName.text) &&
+                        ((RectTransform)tiles[0].transform.parent).anchoredPosition.y != ((RectTransform)tiles[4].transform.parent).anchoredPosition.y,
+                        tag+" tier monitor shows eight synchronized cards in two rows");
+                    if(type=="Main"&&count==2)
+                        ExperimenterControlPanelVerification.Capture(host,independent?"dashboard-04-proposed-shared":"dashboard-02-normal-shared",
+                            independent?1920:1280,independent?1080:800);
                     foreach(var person in people)person.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(group,6);ui.Refresh();
                 }
                 Complete(false);Check(ui.NextAction=="survey"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
@@ -134,12 +143,14 @@ public static class ExperimenterUISimplificationVerification
                 ConfirmDevices();ui.PerformNextAction();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);Complete(true);
                 Check(ui.NextAction=="survey"&&logger.AreRequiredAnswersSaved,tag+" two saved trials offer next pair with questionnaire guide");
                 Check(oldBytes.All(p=>File.ReadAllBytes(p.Key).SequenceEqual(p.Value)),tag+" first-trial CSVs unchanged after second trial");
-                if(type=="Main"&&count==2){ExperimenterControlPanelVerification.Capture(host,"simplified-pair-complete");ExperimenterControlPanelVerification.Capture(host,"simplified-main-1280x800",1280,800);}
+                if(type=="Main"&&count==2){ExperimenterControlPanelVerification.Capture(host,"dashboard-05-survey",1440,900);ExperimenterControlPanelVerification.Capture(host,"simplified-pair-complete");ExperimenterControlPanelVerification.Capture(host,"simplified-main-1280x800",1280,800);}
                 string second=host.session.CurrentSessionId;
                 Check(!service.ClosePair() && !service.SuggestNewPair(type),tag+" pair stays locked until final questionnaire confirmation");
                 ui.PerformNextAction();Check(ui.NextAction=="pair",tag+" final questionnaire acknowledgement enables pair closure");
                 ui.PerformNextAction();ui.Refresh();
                 Check(service.Draft.pairId=="002"&&service.Draft.participant1Id=="P00"+(count==2?"3":"2")&&service.Draft.trialOrder==1&&host.session.CurrentSessionId==second&&ui.NextAction=="prepare",tag+" next pair is a proposal only; no automatic Reset or Start");
+                if(type=="Main"&&count==2)
+                    ExperimenterControlPanelVerification.Capture(host,"dashboard-01-preparation",1920,1080);
                 ui.PerformNextAction();Check(ui.IsConfirmationOpen,tag+" next pair still requires preparation confirmation");ui.CancelReset();
                 foreach(var e in group) {EditorSceneManager.ClosePreviewScene(e.scene);owned.Remove(e);}
             }

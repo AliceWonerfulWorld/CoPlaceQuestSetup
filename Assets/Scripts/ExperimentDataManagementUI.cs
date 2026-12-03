@@ -23,7 +23,8 @@ public sealed class ExperimentDataManagementUI
     public ExperimentDataManagementUI(ExperimentLogger log,ExperimentParticipantRegistry roles,Transform parent,TMP_FontAsset japanese,Transform detailParent=null)
     {
         logger=log;registry=roles;font=japanese;
-        panel=Rect("ExperimentDataManagement",parent,new Vector2(24,-454),new Vector2(1712,470));
+        panel=Rect("ExperimentDataManagement",parent,new Vector2(24,-445),new Vector2(1712,470));
+        panel.localScale = Vector3.one * .90f;
         advanced=detailParent??panel;
         pair=Input("Pair",panel,new Vector2(0,-38),"ペアID",440,p=>p.pairId,(p,v)=>p.pairId=v);
         p1=Input("Participant1",panel,new Vector2(464,-38),"参加者1",440,p=>p.participant1Id,(p,v)=>p.participant1Id=v);
@@ -31,15 +32,15 @@ public sealed class ExperimentDataManagementUI
         summary=Text("AllocationHelp",panel,Vector2.zero,new Vector2(1690,32),"",22);
         string[] labels={"G1　通常 A → 提案 B","G2　提案 A → 通常 B","G3　通常 B → 提案 A","G4　提案 B → 通常 A"};
         for(int i=0;i<4;i++){string g="G"+(i+1);groups[i]=Button("G"+(i+1),panel,new Vector2(i*420,-96),new Vector2(404,52),labels[i],()=>Edit(p=>p.allocationGroup=g));}
-        Text("BindingHelp",panel,new Vector2(0,-168),new Vector2(1690,58),"使用端末の確認（適用済みの参加者）　接続順では割り当てません。\n本人にLobbyの端末番号を聞き、同じ番号を選んで確認登録してください。2回目・再接続時も確認が必要です。",20);
-        connections=Text("Connections",panel,new Vector2(0,-232),new Vector2(1690,36),"",21);
-        device1=Dropdown("Device1",panel,new Vector2(0,-276),new Vector2(470,48),new[]{"端末を選択"});
-        secondRow=Rect("SecondBinding",panel,new Vector2(870,-276),new Vector2(820,48)).gameObject;
+        Text("BindingHelp",panel,new Vector2(0,-8),new Vector2(1690,58),"使用端末の確認（適用済みの参加者）　接続順では割り当てません。\n本人にLobbyの端末番号を聞き、同じ番号を選んで確認登録してください。2回目・再接続時も確認が必要です。",20);
+        connections=Text("Connections",panel,new Vector2(0,-76),new Vector2(1690,36),"",21);
+        device1=Dropdown("Device1",panel,new Vector2(0,-120),new Vector2(470,48),new[]{"端末を選択"});
+        secondRow=Rect("SecondBinding",panel,new Vector2(870,-120),new Vector2(820,48)).gameObject;
         device2=Dropdown("Device2",secondRow.transform,Vector2.zero,new Vector2(470,48),new[]{"端末を選択"});
-        bind1=Button("Bind1",panel,new Vector2(490,-276),new Vector2(330,48),"参加者1を確認・登録",()=>Bind(1));
+        bind1=Button("Bind1",panel,new Vector2(490,-120),new Vector2(330,48),"参加者1を確認・登録",()=>Bind(1));
         bind2=Button("Bind2",secondRow.transform,new Vector2(490,0),new Vector2(330,48),"参加者2を確認・登録",()=>Bind(2));
-        method=Dropdown("VerificationMethod",panel,new Vector2(0,-340),new Vector2(820,48),new[]{"本人に端末番号を聞いて確認","対象者だけ接続・切断して本人に確認","その他（詳細設定に確認方法を入力）"});
-        error=Text("MetadataStatus",panel,new Vector2(0,-404),new Vector2(1690,64),"",20);
+        method=Dropdown("VerificationMethod",panel,new Vector2(0,-184),new Vector2(820,48),new[]{"本人に端末番号を聞いて確認","対象者だけ接続・切断して本人に確認","その他（詳細設定に確認方法を入力）"});
+        error=Text("MetadataStatus",panel,new Vector2(0,-250),new Vector2(1690,64),"",20);
         // Manual override/retry tools stay with technical details, not the main flow.
         manualPair=Input("ManualPair",advanced,new Vector2(24,-430),"ペアID",440,p=>p.pairId,(p,v)=>p.pairId=v);
         manual1=Input("ManualParticipant1",advanced,new Vector2(488,-430),"参加者1",440,p=>p.participant1Id,(p,v)=>p.participant1Id=v);
@@ -96,12 +97,12 @@ public sealed class ExperimentDataManagementUI
         {return id+"："+(clients.Any(c=>logger.Data.TryResolveParticipant(c,out string pid)&&pid==id)?"確認済み":"未確認");}
         bool controlled=m!=null && m.plan.experimentType!="Test";
         connections.text=controlled?Status(m.plan.participant1Id)+(m.expectedParticipantCount==2?"　／　"+Status(m.plan.participant2Id):"")+"　接続端末："+clients.Length+"台":"セッション準備後に参加者の端末を確認します";
-        secondRow.SetActive(controlled && m.expectedParticipantCount==2);
+        secondRow.SetActive(locked && controlled && m.expectedParticipantCount==2);
         bind1.GetComponentInChildren<TMP_Text>().text=(controlled?m.plan.participant1Id:"参加者1")+"を確認・登録";
         bind2.GetComponentInChildren<TMP_Text>().text=(controlled?m.plan.participant2Id:"参加者2")+"を確認・登録";
         bool editable=controlled && !logger.GetComponent<ExperimentSessionManager>().IsResettingSession && !logger.GetComponent<ExperimentSessionManager>().Lobby.HasStartRequestedOrStarted;
         bind1.interactable=editable&&device1.value>0;bind2.interactable=editable&&device2.value>0;
-        error.text=message;
+        error.text=locked ? message : "";
     }
     static void Sync(TMP_InputField field,string value){if(!field.isFocused && field.text!=value)field.SetTextWithoutNotify(value);}
     TMP_InputField Input(string name,Transform parent,Vector2 pos,string title,float width,Func<ExperimentDataPlan,string> getter,Action<ExperimentDataPlan,string> setter)

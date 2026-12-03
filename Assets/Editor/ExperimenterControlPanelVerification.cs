@@ -99,7 +99,7 @@ public static class ExperimenterControlPanelVerification
             exp.session.SetDraft(ExperimentManager.ExperimentMode.Proposed,"B",1); Check(!exp.lobby.StartExperiment(),"Unapplied Draft blocks direct Start");
             exp.session.SetDraft(ExperimentManager.ExperimentMode.Normal,"A",2);
             Check(exp.lobby.StartExperiment() && !exp.lobby.StartExperiment(),"Start accepted once"); Deliver(exp); Tick();
-            ui.Refresh(); Check(((TMP_Text)typeof(SessionResetUI).GetField("current",Flags).GetValue(ui)).text.Contains("共同分類中"),"Normal active Idle is displayed as shared classification");
+            ui.Refresh(); Check(((TMP_Text)typeof(SessionResetUI).GetField("phaseHeading",Flags).GetValue(ui)).text.Contains("共同分類中"),"Normal active Idle is displayed as shared classification");
             exp.session.SetDraft(ExperimentManager.ExperimentMode.Proposed,"B",1); Tick();
             Check(endpoints.All(e=>e.session.CurrentSessionId==id && e.session.CurrentCardSetId=="A" && e.manager.CurrentMode==ExperimentManager.ExperimentMode.Normal && e.registry.ExpectedParticipantCount==2),"Draft during experiment does not change applied conditions");
             var retained=exp.net.GetGlobalVariable(ExperimentSessionManager.ControlVariable);

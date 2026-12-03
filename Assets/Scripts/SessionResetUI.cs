@@ -16,7 +16,14 @@ public sealed class SessionResetUI : MonoBehaviour
     private NormalPlacementSync placementMonitor;
     private ProposedRevealCoordinator revealMonitor;
     private IndependentAnswerSubmission submissionMonitor;
-    private TMP_Text monitor;
+    private TMP_Text connectionBadge, phaseHeading, nextStep, recording, monitor, tierCount;
+    private GameObject stepCard, tierTable;
+    private readonly TMP_Text[] trialLabels = new TMP_Text[2];
+    private readonly TMP_Text[] participantLabels = new TMP_Text[2];
+    private readonly TMP_Text[] participantDetails = new TMP_Text[2];
+    private readonly RectTransform[] tierRows = new RectTransform[7];
+    private readonly TMP_Text[,] tierCards = new TMP_Text[7, 8];
+    private static readonly string[] TierKeys = { "A", "B", "C", "D", "E", "Unclassified", "" };
     private float nextMonitorRefresh;
     private bool IsCompleted => agreement != null && agreement.IsBoardConfirmed;
     private bool SaveFailed => IsCompleted && (logger == null || !logger.IsOperational || !string.IsNullOrEmpty(logger.LastError));
@@ -127,6 +134,7 @@ public sealed class SessionResetUI : MonoBehaviour
         if (lastRequestedSession != null && !session.IsResettingSession && session.CurrentSessionId != lastRequestedSession) { message = "新しいセッションの同期が完了しました"; lastRequestedSession = null; }
         if (displayedSession != session.CurrentSessionId) { displayedSession = session.CurrentSessionId; message = session.IsResettingSession ? "新しいセッションの通知を受信しました" : ""; }
         controls.SetActive(!collapsed && !showDetails); detailRoot.SetActive(showDetails && !collapsed);
+        monitor.transform.parent.gameObject.SetActive(!showDetails || collapsed);
         var d=logger!=null?logger.Data.Draft:new ExperimentDataPlan();var m=logger!=null?logger.Data.Applied:null;
         string action=NextAction;
         string title="",guide="";
@@ -136,7 +144,9 @@ public sealed class SessionResetUI : MonoBehaviour
             case "unavailable":title="記録機能を確認してください";guide="ログ記録機能が無効です。詳細設定を確認してください";break;
             case "retry":title="保存を再試行する";guide="保存に失敗しました。次の試行へ進めません。保存先を確認して再試行してください";break;
             case "saving":title="データを保存しています";guide="結果が確定しました。保存完了までお待ちください";break;
-            case "running":title=CurrentPhase;guide=CurrentPhase+"です。録音を継続してください。";break;
+            case "running":title=CurrentPhase;guide=agreement != null && agreement.IsAgreementPhase
+                ? "右側のTier表と参加者の同意状態を確認してください。"
+                : "右側の提出人数と公開状態を確認してください。";break;
             case "starting":title="実験開始を同期しています";guide="参加者のQuestへ開始を通知しています";break;
             case "survey":title="アンケートの回答完了を確認する";guide=m?.plan.trialOrder==2?"録音を停止し、作業後・実験終了後アンケートを案内してください。":"録音を停止し、作業後アンケートを案内してください。";break;
             case "second":title="2回目の実験を準備する";guide="分類作業が終了しました。アンケートを案内してください。\nアンケート終了後、同じペアの2回目を準備してください";break;
@@ -158,24 +168,46 @@ public sealed class SessionResetUI : MonoBehaviour
         abortButton.interactable=false;
         detailRoot.transform.Find("SafeReset").GetComponent<UnityEngine.UI.Button>().interactable=
             CanReset && !IsConfirmationOpen && (!logger.Data.PairLocked || !IsCompleted);
-        current.text="現在の実験 ／ "+(m==null?"未準備":TypeName(m.plan.experimentType)+(m.plan.experimentType=="Test"?"":"　ペア "+m.plan.pairId+"　"+m.plan.trialOrder+"回目 / 2　"+m.plan.allocationGroup+"　参加者 "+m.plan.participant1Id+" / "+m.plan.participant2Id))+"\n"+
-            (session.HasAppliedSettings?Mode(session.SessionMode)+" ／ カードセット "+session.CurrentCardSetId+" ／ "+session.AppliedExpectedParticipants+"人":"次回設定を確認してセッションを準備してください")+"\n進行："+CurrentPhase+"　接続："+(lobby!=null && lobby.IsConnected?"接続済み":"未接続")+"　参加者 "+(lobby!=null?lobby.ConnectedParticipants:0)+" / "+(session.HasAppliedSettings?session.AppliedExpectedParticipants:session.DraftExpectedParticipants)+"人";
+        bool connected = lobby != null && lobby.IsConnected;
+        int expected = m?.expectedParticipantCount ?? session.DraftExpectedParticipants;
+        connectionBadge.text = (connected ? "接続済み" : "未接続") + $"　{lobby?.ConnectedParticipants ?? 0} / {expected}人";
+        connectionBadge.color = connected ? new Color32(125, 230, 187, 255) : new Color32(255, 183, 133, 255);
+        bool settingPair = !logger.Data.PairLocked && action == "prepare";
+        var shownPlan = settingPair ? d : m?.plan ?? d;
+        current.text = TypeName(shownPlan.experimentType) + "　" + shownPlan.allocationGroup + "\n" +
+            (string.IsNullOrEmpty(shownPlan.pairId) ? "ペア未設定" : "ペア " + shownPlan.pairId) +
+            (string.IsNullOrEmpty(shownPlan.participant1Id) ? "" : "　" + shownPlan.participant1Id +
+                (string.IsNullOrEmpty(shownPlan.participant2Id) ? "" : " / " + shownPlan.participant2Id));
+        RenderTrials(shownPlan, settingPair ? null : m);
+        phaseHeading.text = settingPair ? "ペア設定" : action == "survey" ? "アンケート待ち" : action == "retry" ? "保存エラー" : CurrentPhase;
+        nextStep.text = action == "running" ? "次のステップ\n" +
+            (agreement != null && agreement.IsAgreementPhase ? "全員の同意 → 結果保存" :
+                revealMonitor != null && revealMonitor.HasRevealed ? "共同分類の開始を待つ" : "全員の提出 → 同時公開") :
+            action == "survey" ? "次のステップ\n回答完了を確認 → " + (m?.plan.trialOrder == 2 ? "ペア終了" : "2回目の準備") :
+            "次のステップ\n" + title;
+        recording.text = action == "start" ? "録音を開始してください" :
+            action == "running" ? "録音を継続してください" : IsCompleted ? "録音を停止してください" : "";
+        resetButton.gameObject.SetActive(action == "prepare" || action == "binding" || action == "start" ||
+            action == "retry" || action == "survey" || action == "second" || action == "pair");
+        bool showSetup = settingPair || action == "binding";
+        tierTable.SetActive(!showSetup || d.experimentType == "Test");
+        stepCard.SetActive(!showSetup);
         if (Time.unscaledTime >= nextMonitorRefresh || !Application.isPlaying)
         {
-            monitor.text = BuildMonitorText(m);
+            RenderMonitor(settingPair ? null : m, settingPair);
             nextMonitorRefresh = Time.unscaledTime + .2f;
         }
-        status.text=guide;
+        status.text=showSetup && action=="prepare" && validation!="" ? validation : guide;
+        reason.gameObject.SetActive(!showSetup);
         reason.text=action=="prepare" && validation!=""?validation:message;
         draft.text="次回設定（"+(session.HasDraftChanges || logger!=null && logger.Data.HasDraftChanges?"未適用の候補":"現在と一致")+"） ／ "+TypeName(d.experimentType)+"　"+Mode(session.DraftMode)+"　セット "+session.DraftCardSetId+"　"+session.DraftExpectedParticipants+"人";
-        data.text=logger==null?"ログ記録機能がありません":"ログ保存："+logger.SaveStatus+" ／ 未保存 "+logger.UnsavedCount+"件"+(IsCompleted?"　最終回答："+logger.FinalSaveStatus:"");
+        data.text=logger==null?"ログ記録機能がありません":(settingPair && IsCompleted ? "前回結果 " : "結果 ")+(IsCompleted?"確定済み":"未確定")+"　／　ログ保存 "+logger.SaveStatus+"　／　未保存 "+logger.UnsavedCount+"件";
         string problem=logger==null?"ログ記録機能がありません":!logger.IsOperational?"ログ記録機能が無効です":logger.LastError!=""?"保存に失敗しています。保存先を確認して再試行してください（詳細設定にエラー内容）":logger.IndexWarning!=""?"セッション一覧の更新失敗：ログ管理から再構築してください":"";
         if(lobby!=null && !lobby.IsConnected)problem="接続が切れています。参加者のQuestと実験者PCの接続を確認してください。\n"+problem;
         else if(lobby!=null && lobby.IsExperimentStarted && lobby.ConnectedParticipants!=session.AppliedExpectedParticipants)problem="参加者の接続台数が変わりました。接続と本人・端末の対応を確認してください。\n"+problem;
         else if(session.LastFailure!="")problem="準備・同期に問題があります。詳細設定を確認してください。\n"+problem;
         else if(lobby!=null && lobby.IsExperimentStarted && logger!=null && m!=null && m.plan.experimentType!="Test" && logger.Data.StartBlockReason.Contains("対応"))problem="参加者と端末の対応が不明です。実験を中断し、再確認してください。\n"+problem;
         warning.text=problem;
-        bool settingPair = !logger.Data.PairLocked && action == "prepare";
         draft.gameObject.SetActive(settingPair || action == "second");
         foreach(string type in new[]{"Test","Pilot","Main"})
         {var b=controls.transform.Find(type).GetComponent<UnityEngine.UI.Button>();b.gameObject.SetActive(settingPair);b.interactable=settingPair && !session.IsResettingSession && !IsConfirmationOpen;b.GetComponent<RoundedPanelGraphic>().color=d.experimentType==type?ExperimenterUIColors.Accent:ExperimenterUIColors.Control;}
@@ -192,70 +224,95 @@ public sealed class SessionResetUI : MonoBehaviour
         if (IsConfirmationOpen) prompt.text="設定を確認してセッションを準備しますか？\n次回："+TypeName(d.experimentType)+" ／ "+Mode(session.DraftMode)+" ／ セット "+session.DraftCardSetId+" ／ "+session.DraftExpectedParticipants+"人\n"+
             (d.experimentType=="Test"?"ID・端末対応登録は不要です。":"ペア "+d.pairId+"　参加者 "+d.participant1Id+" / "+d.participant2Id+"\n"+d.allocationGroup+"　"+d.trialOrder+"回目（ID・割り当てを確認してください）")+"\n保存済みデータは保持されます。"+(IsCompleted?"分類作業は正常に終了しています。":lobby!=null && lobby.IsExperimentStarted?"進行中の実験を中断します。":"")+"\n準備後も実験開始は手動です。";
     }
-    private string BuildMonitorText(ExperimentDataStore.Metadata applied)
+    private void RenderTrials(ExperimentDataPlan plan, ExperimentDataStore.Metadata applied)
     {
-        var lines = new System.Collections.Generic.List<string> {
-            "実験モニター", applied == null ? "セッション未準備" :
-                $"ペア {applied.plan.pairId}  ／  {applied.plan.trialOrder}回目  ／  {Mode(session.SessionMode)}",
-            applied == null ? "" : $"参加者 {applied.plan.participant1Id} / {applied.plan.participant2Id}　{applied.plan.allocationGroup}",
-            "進行　" + CurrentPhase, ""
-        };
-        var network = registry.Network;
-        if (network == null || !network.IsReady)
-            return string.Join("\n", lines) + "未接続・同期状態を取得できません";
-        if (session.IsResettingSession)
-            return string.Join("\n", lines) + "現セッションの同期を待っています";
+        for (int i = 0; i < trialLabels.Length; i++)
+        {
+            var label = trialLabels[i];
+            int order = i + 1;
+            bool test = plan.experimentType == "Test";
+            label.transform.parent.gameObject.SetActive(!test || i == 0);
+            var trial = plan.Copy();
+            trial.trialOrder = order;
+            string condition = trial.TryCondition(out var mode, out var set) && !test
+                ? Mode(mode) + " " + set : Mode(session.DraftMode) + " " + session.DraftCardSetId;
+            bool active = applied?.plan.trialOrder == order;
+            bool saved = active ? CompletedAndSaved :
+                applied?.plan.trialOrder == 2 && order == 1 && logger.Data.HasSavedFirstTrial();
+            label.text = (test ? "動作確認" : order + "回目") + "　" + condition + "\n" +
+                (saved ? active ? "現在の試行・保存完了" : "保存完了" : active ? "現在の試行" : "準備前");
+            label.transform.parent.GetComponent<RoundedPanelGraphic>().color = active
+                ? new Color32(22, 89, 92, 255) : saved ? new Color32(25, 66, 57, 255) : ExperimenterUIColors.Control;
+        }
+    }
 
-        bool proposed = session.SessionMode == ExperimentManager.ExperimentMode.Proposed;
-        var active = network.GetAliveClients(includeStealthClients: true);
-        var clients = registry.ParticipantClientNos.Where(active.Contains).ToArray();
-        var bound = new System.Collections.Generic.HashSet<string>();
+    private void RenderMonitor(ExperimentDataStore.Metadata applied, bool settingPair)
+    {
+        var network = registry.Network;
+        bool connected = network != null && network.IsReady;
+        var alive = connected ? network.GetAliveClients(includeStealthClients:true) : Array.Empty<int>();
+        var clients = registry.ParticipantClientNos.Where(alive.Contains).ToArray();
+        var identities = new[] { applied?.plan.participant1Id, applied?.plan.participant2Id };
+        var bindings = clients.ToDictionary(client => client, client =>
+            logger.Data.TryResolveParticipant(client, out var id) ? id : "");
+        bool proposed = !settingPair && session.SessionMode == ExperimentManager.ExperimentMode.Proposed;
         int submitted = 0;
-        foreach (int client in clients)
+        for (int i = 0; i < participantLabels.Length; i++)
         {
-            string id = logger.Data.TryResolveParticipant(client, out var participantId) ? participantId : "未確認";
-            bound.Add(id);
-            bool synchronized = session.HasClientAcknowledged(client);
-            bool submittedAnswer = synchronized && proposed && lobby.IsExperimentStarted &&
+            var id = identities[i];
+            bool visible = i < (applied?.expectedParticipantCount ?? session.DraftExpectedParticipants);
+            participantLabels[i].transform.parent.gameObject.SetActive(visible);
+            int client = string.IsNullOrEmpty(id) ? clients.ElementAtOrDefault(i) :
+                clients.FirstOrDefault(number => bindings[number] == id);
+            bool synced = !settingPair && client > 0 && session.HasClientAcknowledged(client);
+            string bound = string.IsNullOrEmpty(id) || client == 0 ? "本人確認待ち" : "本人確認済み";
+            if (applied?.plan.experimentType == "Test") bound = "本人確認対象外";
+            bool didSubmit = synced && proposed && lobby.IsExperimentStarted &&
                 submissionMonitor != null && submissionMonitor.GetSubmissionId(client) != null;
-            if (submittedAnswer) submitted++;
-            string ready = !synchronized ? "未同期" : agreement != null && agreement.IsAgreementPhase
+            if (didSubmit) submitted++;
+            string consent = !synced ? "同意 未同期" : agreement != null && agreement.IsAgreementPhase
                 ? agreement.IsParticipantReady(client) ? "同意済み" : "同意待ち" : "同意対象外";
-            lines.Add($"{id}　端末番号 {client}　接続中　{ready}" +
-                (proposed && lobby.IsExperimentStarted && synchronized ? (submittedAnswer ? "　提出済み" : "　提出待ち") : ""));
+            participantLabels[i].text = (string.IsNullOrEmpty(id) ? $"参加者 {i+1}" : id) +
+                (client > 0 ? "　接続中" : connected ? "　端末未確認／切断中" : "　未接続");
+            participantDetails[i].text = (client > 0 ? $"端末番号 {client}" : "端末番号 未確認") + "　" + bound + "\n" +
+                (proposed ? (didSubmit ? "提出済み" : synced ? "提出待ち" : "提出 未同期") + "　" : "") + consent;
         }
-        if (applied != null)
-            foreach (string id in new[] { applied.plan.participant1Id, applied.plan.participant2Id })
-                if (!string.IsNullOrEmpty(id) && !bound.Contains(id)) lines.Add(id + "　端末未確認／切断中");
-        if (clients.Length == 0) lines.Add("参加者端末の接続を待っています");
-        if (proposed)
-        {
-            lines.Add($"独立回答の提出　{submitted} / {session.AppliedExpectedParticipants}人");
-            lines.Add("公開状態　" + (revealMonitor == null ? "未取得" : revealMonitor.HasRevealed ? "公開済み" : "未公開"));
-        }
-        lines.Add("結果　" + (IsCompleted ? "確定済み" : "未確定") + "　保存　" + logger.SaveStatus);
-        lines.Add("");
-        lines.Add("共同分類のカード配置");
-        if (placementMonitor == null || agreement == null || !agreement.IsAgreementPhase)
-            lines.Add("共同分類の開始を待っています");
-        else if (!session.IsLocalInitialized)
-            lines.Add("現セッションの同期を待っています");
-        else
-        {
-            var tiers = new[] { "A", "B", "C", "D", "E", "Unclassified", "" };
-            var cards = tiers.ToDictionary(tier => tier, _ => new System.Collections.Generic.List<string>());
-            foreach (string id in placementMonitor.CardIds.OrderBy(id => id))
+
+        bool shared = connected && !session.IsResettingSession && agreement != null &&
+            (agreement.IsAgreementPhase || IsCompleted) && session.IsLocalInitialized && placementMonitor != null;
+        monitor.text = (settingPair ? "ペア設定中" : CurrentPhase) + (proposed ? $"　提出 {submitted}/{session.AppliedExpectedParticipants}人　" +
+            (revealMonitor != null && revealMonitor.HasRevealed ? "公開済み" : "未公開") : "") +
+            (!connected ? "　未接続" : session.IsResettingSession || !session.IsLocalInitialized ? "　未同期" : "");
+        var lists = TierKeys.Select(_ => new System.Collections.Generic.List<string>()).ToArray();
+        int total = placementMonitor?.CardIds.Count ?? 0;
+        if (shared)
+            foreach (string key in placementMonitor.CardIds.OrderBy(id => id))
             {
-                string tier = IsCompleted ? agreement.GetFinalTier(id) :
-                    SessionVariableTransport.Decode(session, network.GetGlobalVariable("normalPlacement_" + id));
-                var face = placementMonitor.GetCard(id)?.GetComponent<PilotCardFace>();
-                cards[tier != null && cards.ContainsKey(tier) ? tier : ""].Add(face?.EventName?.text ?? id);
+                string tier = IsCompleted ? agreement.GetFinalTier(key) :
+                    SessionVariableTransport.Decode(session, network.GetGlobalVariable("normalPlacement_" + key));
+                int row = Array.IndexOf(TierKeys, tier);
+                var face = placementMonitor.GetCard(key)?.GetComponent<PilotCardFace>();
+                lists[row < 0 ? 6 : row].Add(face?.EventName?.text ?? key);
             }
-            foreach (string tier in tiers)
-                lines.Add((tier == "Unclassified" ? "未分類" : tier == "" ? "未同期" : tier) + "　" +
-                    (cards[tier].Count == 0 ? "—" : string.Join("、", cards[tier])));
+        tierCount.text = !shared ? "共同分類の同期を待っています" : $"分類済み　{lists.Take(5).Sum(list => list.Count)} / {total}枚";
+        float y = -66;
+        for (int row = 0; row < TierKeys.Length; row++)
+        {
+            var area = tierRows[row];
+            int count = lists[row].Count;
+            int lines = Mathf.Max(1, (count + 3) / 4);
+            float height = lines * 43 + 7;
+            area.anchoredPosition = new Vector2(18, y);
+            area.sizeDelta = new Vector2(area.sizeDelta.x, height);
+            y -= height + 5;
+            for (int i = 0; i < 8; i++)
+            {
+                var tile = tierCards[row,i];
+                tile.transform.parent.gameObject.SetActive(i < count || i == 0);
+                if (i < count) tile.text = lists[row][i];
+                else if (i == 0) tile.text = "—";
+            }
         }
-        return string.Join("\n", lines);
     }
     static string TypeName(string type)=>type=="Main"?"本実験（Main）":type=="Pilot"?"予備実験（Pilot）":"動作確認（Test）";
     private void SelectType(string type)
@@ -303,42 +360,85 @@ public sealed class SessionResetUI : MonoBehaviour
         canvasRoot = new GameObject("ExperimenterControlPanel", typeof(RectTransform), typeof(Canvas), typeof(UnityEngine.UI.CanvasScaler), typeof(UnityEngine.UI.GraphicRaycaster));
         UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(canvasRoot, gameObject.scene);
         var canvas = canvasRoot.GetComponent<Canvas>(); canvas.renderMode = RenderMode.ScreenSpaceOverlay; canvas.sortingOrder = 100;
-        var scaler = canvasRoot.GetComponent<UnityEngine.UI.CanvasScaler>(); scaler.uiScaleMode = UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize; scaler.referenceResolution = new Vector2(2640,1080); scaler.screenMatchMode=UnityEngine.UI.CanvasScaler.ScreenMatchMode.Expand;
-        var monitoring = Rect("Monitoring", canvasRoot.transform, new Vector2(.5f,1), new Vector2(480,-68), new Vector2(820,1010));
-        monitoring.pivot = new Vector2(0, 1);
-        var monitoringBackground = monitoring.gameObject.AddComponent<RoundedPanelGraphic>();
-        monitoringBackground.color = ExperimenterUIColors.Background;
-        monitoringBackground.raycastTarget = false;
-        monitor = Text("ReadOnlyStatus", monitoring, new Vector2(26,-24), new Vector2(768,954), "", 27);
-        controls = Rect("Management",canvasRoot.transform,new Vector2(.5f,1),new Vector2(-1300,-68),new Vector2(1760,922)).gameObject;
+        var scaler = canvasRoot.GetComponent<UnityEngine.UI.CanvasScaler>();
+        scaler.uiScaleMode = UnityEngine.UI.CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+        scaler.screenMatchMode = UnityEngine.UI.CanvasScaler.ScreenMatchMode.Expand;
+
+        var frame = Rect("DashboardFrame", canvasRoot.transform, new Vector2(.5f,.5f), Vector2.zero, new Vector2(1920, 1080));
+        Panel("Background", frame, Vector2.zero, new Vector2(1920, 1080), new Color32(9,18,30,255));
+        Text("DashboardTitle", frame, new Vector2(34,-24), new Vector2(700,66), "CoPlace 実験者管理", 38).fontStyle = FontStyles.Bold;
+        connectionBadge = Text("Connection", frame, new Vector2(1010,-30), new Vector2(330,52), "", 27);
+        var toggle = Button("Collapse",canvasRoot.transform,new Vector2(0,0),new Vector2(174,48),"進行を折り畳む",()=>collapsed=!collapsed);
+        var detailsButton = Button("Details",canvasRoot.transform,Vector2.zero,new Vector2(306,48),"詳細設定・ログ管理",()=>showDetails=!showDetails);
+        foreach (var button in new[] { toggle, detailsButton })
+        {
+            var rect = (RectTransform)button.transform;
+            rect.anchorMin = rect.anchorMax = new Vector2(.5f,.5f);
+            rect.anchoredPosition = button == toggle ? new Vector2(408,517) : new Vector2(594,517);
+        }
+
+        var pairPanel = DashboardCard("PairSummary", frame, new Vector2(32,-92), new Vector2(1856,145));
+        current = Text("Pair",pairPanel,new Vector2(23,-22),new Vector2(676,103),"",30);
+        for (int i = 0; i < trialLabels.Length; i++)
+        {
+            var card = DashboardCard("Trial"+(i+1), pairPanel, new Vector2(740 + i*543,-24), new Vector2(520,97));
+            trialLabels[i] = Text("TrialState",card,new Vector2(20,-14),new Vector2(480,81),"",25);
+        }
+
+        controls = Rect("Management",canvasRoot.transform,new Vector2(.5f,.5f),new Vector2(-928,282),new Vector2(688,730)).gameObject;
         controls.GetComponent<RectTransform>().pivot=new Vector2(0,1);
-        var bg=controls.AddComponent<RoundedPanelGraphic>();bg.color=ExperimenterUIColors.Background;
-        Button("Collapse",canvasRoot.transform,new Vector2(80,-16),new Vector2(310,44),"実験者管理　表示／折り畳み",()=>collapsed=!collapsed);
-        Button("Details",canvasRoot.transform,new Vector2(1390,-16),new Vector2(450,44),"詳細設定・ログ管理",()=>showDetails=!showDetails);
-        Button("Test",controls.transform,new Vector2(24,-16),new Vector2(530,48),TypeName("Test"),()=>SelectType("Test"));
-        Button("Pilot",controls.transform,new Vector2(614,-16),new Vector2(530,48),TypeName("Pilot"),()=>SelectType("Pilot"));
-        Button("Main",controls.transform,new Vector2(1204,-16),new Vector2(530,48),TypeName("Main"),()=>SelectType("Main"));
-        Panel("CurrentSection",controls.transform,new Vector2(24,-80),new Vector2(1712,132),new Color(.04f,.10f,.13f));
-        current=Text("Current",controls.transform,new Vector2(44,-90),new Vector2(1672,116),"",24);
-        status=Text("Preparation",controls.transform,new Vector2(24,-228),new Vector2(1712,76),"",26);
-        resetButton=Button("Prepare",controls.transform,new Vector2(24,-318),new Vector2(780,60),"セッションを準備する",PerformNextAction,true);
+        Panel("ProgressCard", controls.transform, Vector2.zero, new Vector2(688, 345), ExperimenterUIColors.Control);
+        Button("Test",controls.transform,new Vector2(18,-14),new Vector2(207,48),TypeName("Test"),()=>SelectType("Test"));
+        Button("Pilot",controls.transform,new Vector2(240,-14),new Vector2(207,48),TypeName("Pilot"),()=>SelectType("Pilot"));
+        Button("Main",controls.transform,new Vector2(462,-14),new Vector2(207,48),TypeName("Main"),()=>SelectType("Main"));
+        phaseHeading = Text("PhaseHeading",controls.transform,new Vector2(24,-77),new Vector2(642,65),"",37);
+        phaseHeading.fontStyle = FontStyles.Bold;
+        status=Text("Preparation",controls.transform,new Vector2(24,-147),new Vector2(642,103),"",25);
+        resetButton=Button("Prepare",controls.transform,new Vector2(24,-254),new Vector2(640,72),"セッションを準備する",PerformNextAction,true);
+        resetButton.GetComponentInChildren<TMP_Text>().fontSize=28;
         startButton=Button("Start",controls.transform,Vector2.zero,Vector2.one,"",()=>lobby.StartExperiment());startButton.gameObject.SetActive(false);
-        abortButton=Button("Abort",controls.transform,new Vector2(1304,-318),new Vector2(430,60),"途中中断…",RequestConfirmation);
-        reason=Text("StartReason",controls.transform,new Vector2(24,-386),new Vector2(1712,38),"",20);
-        draft=Text("Draft",controls.transform,new Vector2(24,-426),new Vector2(1712,32),"",22);
-        Button("Normal",controls.transform,new Vector2(24,-492),new Vector2(330,52),"通常方式",()=>Select(ExperimentManager.ExperimentMode.Normal));
-        Button("Proposed",controls.transform,new Vector2(376,-492),new Vector2(330,52),"提案方式",()=>Select(ExperimentManager.ExperimentMode.Proposed));
-        Button("SetA",controls.transform,new Vector2(24,-566),new Vector2(330,52),"カードセット A",()=>Select(set:"A"));
-        Button("SetB",controls.transform,new Vector2(376,-566),new Vector2(330,52),"カードセット B",()=>Select(set:"B"));
-        Button("One",controls.transform,new Vector2(24,-640),new Vector2(330,52),"参加人数 1人",()=>Select(count:1));
-        Button("Two",controls.transform,new Vector2(376,-640),new Vector2(330,52),"参加人数 2人",()=>Select(count:2));
-        Panel("PersistentStatusBackground",canvasRoot.transform,new Vector2(20,-986),new Vector2(1760,92),ExperimenterUIColors.Background);
-        data=Text("Data",canvasRoot.transform,new Vector2(44,-992),new Vector2(1712,32),"",22);
-        warning=Text("ImportantWarning",canvasRoot.transform,new Vector2(44,-1028),new Vector2(1712,50),"",18);warning.color=new Color(1,.72f,.45f);
-        detailRoot=Rect("Advanced",canvasRoot.transform,new Vector2(.5f,1),new Vector2(-1300,-68),new Vector2(1760,922)).gameObject;
-        detailRoot.GetComponent<RectTransform>().pivot=new Vector2(0,1);var dbg=detailRoot.AddComponent<RoundedPanelGraphic>();dbg.color=ExperimenterUIColors.Background;
+        abortButton=Button("Abort",controls.transform,Vector2.zero,Vector2.one,"",RequestConfirmation);
+        stepCard = DashboardCard("NextStep",controls.transform,new Vector2(0,-362),new Vector2(688,203)).gameObject;
+        nextStep = Text("Step",stepCard.transform,new Vector2(24,-20),new Vector2(640,103),"",28);
+        recording = Text("Recording",stepCard.transform,new Vector2(24,-131),new Vector2(640,55),"",25);
+        recording.color = new Color32(139,228,204,255);
+        reason=Text("StartReason",controls.transform,new Vector2(24,-583),new Vector2(642,69),"",22);
+        draft=Text("Draft",controls.transform,new Vector2(24,-365),new Vector2(642,70),"",22);
+        Button("Normal",controls.transform,new Vector2(24,-435),new Vector2(300,52),"通常方式",()=>Select(ExperimentManager.ExperimentMode.Normal));
+        Button("Proposed",controls.transform,new Vector2(351,-435),new Vector2(300,52),"提案方式",()=>Select(ExperimentManager.ExperimentMode.Proposed));
+        Button("SetA",controls.transform,new Vector2(24,-496),new Vector2(300,52),"カードセット A",()=>Select(set:"A"));
+        Button("SetB",controls.transform,new Vector2(351,-496),new Vector2(300,52),"カードセット B",()=>Select(set:"B"));
+        Button("One",controls.transform,new Vector2(24,-557),new Vector2(300,52),"参加人数 1人",()=>Select(count:1));
+        Button("Two",controls.transform,new Vector2(351,-557),new Vector2(300,52),"参加人数 2人",()=>Select(count:2));
+
+        var monitoring = Rect("Monitoring", canvasRoot.transform, new Vector2(.5f,.5f), new Vector2(-218,282), new Vector2(1146,730));
+        monitoring.pivot = new Vector2(0,1);
+        Panel("ParticipantSection",monitoring,Vector2.zero,new Vector2(1146,175),ExperimenterUIColors.Control);
+        Text("PeopleHeading",monitoring,new Vector2(18,-12),new Vector2(300,45),"参加者の状態",27).fontStyle=FontStyles.Bold;
+        monitor=Text("ReadOnlyStatus",monitoring,new Vector2(345,-14),new Vector2(780,38),"",23);
+        monitor.alignment=TextAlignmentOptions.TopRight;
+        for (int i=0; i<participantLabels.Length; i++)
+        {
+            var card = DashboardCard("Participant"+(i+1),monitoring,new Vector2(18 + 556*i,-56),new Vector2(538,112));
+            participantLabels[i]=Text("Identity",card,new Vector2(14,-8),new Vector2(510,38),"",24);
+            participantLabels[i].fontStyle=FontStyles.Bold;
+            participantDetails[i]=Text("ConnectionAndConsent",card,new Vector2(14,-42),new Vector2(510,67),"",21);
+        }
+        BuildTierTable(monitoring);
+
+        Panel("PersistentStatusBackground",frame,new Vector2(32,-978),new Vector2(1856,81),ExperimenterUIColors.Control);
+        data=Text("Data",canvasRoot.transform,new Vector2(-904,-450),new Vector2(1808,40),"",24);
+        warning=Text("ImportantWarning",canvasRoot.transform,new Vector2(-904,-487),new Vector2(1808,40),"",19);
+        foreach (var label in new[] { data, warning }) label.rectTransform.anchorMin=label.rectTransform.anchorMax=new Vector2(.5f,.5f);
+        warning.color=new Color(1,.72f,.45f);
+        detailRoot=Rect("Advanced",canvasRoot.transform,new Vector2(.5f,.5f),new Vector2(-928,282),new Vector2(1856,710)).gameObject;
+        detailRoot.GetComponent<RectTransform>().pivot=new Vector2(0,1);
+        detailRoot.transform.localScale=Vector3.one*.76f;
+        var dbg=detailRoot.AddComponent<RoundedPanelGraphic>();dbg.color=ExperimenterUIColors.Background;
+        detailRoot.GetComponent<RectTransform>().sizeDelta=new Vector2(2440,922);
         Text("DetailsTitle",detailRoot.transform,new Vector2(24,-16),new Vector2(1250,44),"詳細設定・ログ管理",28);
-        Button("CloseDetails",detailRoot.transform,new Vector2(1390,-16),new Vector2(346,44),"基本画面へ戻る",()=>showDetails=false);
+        Button("CloseDetails",detailRoot.transform,new Vector2(1940,-16),new Vector2(346,44),"基本画面へ戻る",()=>showDetails=false);
         details=Text("DetailsText",detailRoot.transform,new Vector2(24,-84),new Vector2(1690,196),"",19);
         Button("CopySession",detailRoot.transform,new Vector2(24,-294),new Vector2(400,44),"Session IDをコピー",()=>GUIUtility.systemCopyBuffer=session.CurrentSessionId);
         Button("OpenLogs",detailRoot.transform,new Vector2(444,-294),new Vector2(400,44),"現在の保存先を開く",()=>OpenPath(CurrentDirectory));
@@ -353,11 +453,57 @@ public sealed class SessionResetUI : MonoBehaviour
         Button("ControlledTwo",detailRoot.transform,new Vector2(444,-804),new Vector2(400,48),"次回の参加人数：2人",()=>SelectControlledCount(2));
         Text("RetryHelp",detailRoot.transform,new Vector2(24,-866),new Vector2(1690,50),"準備元端末が戻らず同期が進まない場合は、保存状態を確認し全端末とRoomを再起動してください。",20);
         detailRoot.SetActive(false);
-        dialog=Rect("Confirmation",canvasRoot.transform,new Vector2(.5f,.5f),Vector2.zero,new Vector2(2640,1080)).gameObject;
+        dialog=Rect("Confirmation",canvasRoot.transform,new Vector2(.5f,.5f),Vector2.zero,new Vector2(1920,1080)).gameObject;
         var blocker=dialog.AddComponent<UnityEngine.UI.Image>();blocker.color=new Color(0,0,0,.96f);
-        prompt=Text("Prompt",dialog.transform,new Vector2(720,-260),new Vector2(1200,360),"",28);
-        confirmButton=Button("Confirm",dialog.transform,new Vector2(720,-680),new Vector2(560,64),"ID・条件を確認して準備する",ConfirmReset,true);
-        Button("Cancel",dialog.transform,new Vector2(1360,-680),new Vector2(560,64),"取消",CancelReset);dialog.SetActive(false);
+        prompt=Text("Prompt",dialog.transform,new Vector2(360,-260),new Vector2(1200,360),"",28);
+        confirmButton=Button("Confirm",dialog.transform,new Vector2(360,-680),new Vector2(560,64),"ID・条件を確認して準備する",ConfirmReset,true);
+        Button("Cancel",dialog.transform,new Vector2(1000,-680),new Vector2(560,64),"取消",CancelReset);dialog.SetActive(false);
+    }
+    private RectTransform DashboardCard(string name, Transform parent, Vector2 pos, Vector2 size)
+    {
+        var card = Rect(name,parent,new Vector2(0,1),pos,size);
+        var surface = card.gameObject.AddComponent<RoundedPanelGraphic>();
+        surface.color=new Color32(25,49,65,255);
+        surface.raycastTarget=false;
+        return card;
+    }
+
+    private void BuildTierTable(Transform monitoring)
+    {
+        var table = DashboardCard("TierTable",monitoring,new Vector2(0,-193),new Vector2(1146,515));
+        tierTable = table.gameObject;
+        Text("TierHeading",table,new Vector2(18,-14),new Vector2(590,50),"共同分類のカード配置",31).fontStyle=FontStyles.Bold;
+        tierCount=Text("ClassifiedCount",table,new Vector2(607,-18),new Vector2(516,46),"",25);
+        tierCount.alignment=TextAlignmentOptions.TopRight;
+        var colors = new[] {
+            new Color32(240,155,156,255), new Color32(240,183,130,255), new Color32(237,214,139,255),
+            new Color32(163,216,153,255), new Color32(136,209,227,255), new Color32(185,205,217,255),
+            new Color32(153,176,195,255)
+        };
+        for (int row=0; row<TierKeys.Length; row++)
+        {
+            var area=DashboardCard("TierRow"+row,table,new Vector2(18,-66),new Vector2(1110,54));
+            tierRows[row]=area;
+            area.GetComponent<RoundedPanelGraphic>().color=new Color32(31,63,78,255);
+            var badge=DashboardCard("TierBadge",area,new Vector2(6,-5),new Vector2(84,42));
+            badge.GetComponent<RoundedPanelGraphic>().color=colors[row];
+            var label=Text("Tier",badge,Vector2.zero,new Vector2(84,42),row<5?TierKeys[row]:row==5?"未分類":"未同期",row<5?27:21);
+            label.alignment=TextAlignmentOptions.Center;
+            label.color=new Color32(19,37,49,255);
+            label.fontStyle=FontStyles.Bold;
+            for (int chip=0; chip<8; chip++)
+            {
+                var tile=DashboardCard("Card"+chip,area,new Vector2(103+251*(chip%4),-6-45*(chip/4)),new Vector2(242,40));
+                tile.GetComponent<RoundedPanelGraphic>().color=new Color32(53,85,99,255);
+                var name=Text("CardName",tile,new Vector2(8,-2),new Vector2(226,36),"",21);
+                name.alignment=TextAlignmentOptions.Center;
+                name.textWrappingMode=TextWrappingModes.NoWrap;
+                name.enableAutoSizing=true;
+                name.fontSizeMin=16;
+                name.fontSizeMax=21;
+                tierCards[row,chip]=name;
+            }
+        }
     }
     private string CurrentDirectory=>logger==null?"":string.IsNullOrEmpty(session.CurrentSessionId)?logger.OutputDirectory:logger.SessionDirectory(session.CurrentSessionId);
     private void OpenPath(string path)
