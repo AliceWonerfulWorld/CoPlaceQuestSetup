@@ -36,7 +36,7 @@ public sealed class SessionResetUI : MonoBehaviour
     private long confirmationEpoch;
     private bool collapsed, showDetails, confirmingRetry;
     private GameObject detailRoot;
-    private TMP_Text warning;
+    private TMP_Text warning, detailPath, detailSave, detailPairHeading;
     private UnityEngine.UI.Button abortButton;
     private ExperimentDataManagementUI dataManagementUI;
     public bool IsConfirmationOpen { get; private set; }
@@ -218,8 +218,22 @@ public sealed class SessionResetUI : MonoBehaviour
         }
         dataManagementUI?.SetVisible(d.experimentType!="Test" && !collapsed && !showDetails && (settingPair || action=="binding"));
         if(showDetails) dataManagementUI?.Refresh();
-        details.text="適用済み Session ID："+session.CurrentSessionId+"　Epoch："+session.SessionEpoch+"\n初期化：ローカル "+session.IsLocalInitialized+"　参加者 "+session.InitializedParticipants+"人　ACK "+session.AcknowledgedCount+" / "+session.SyncTargetCount+"\n"+
-            string.Join("　",registry.ParticipantClientNos.Select(c=>"ClientNo "+c+"："+(session.HasClientAcknowledged(c)?"ACK済み":"ACK待ち")+" key "+(logger!=null?logger.Data.DeviceKey(c):"")))+"\n同期："+session.PreparationStatus+"\n保存先："+(logger!=null?CurrentDirectory:"")+"\n保存エラー："+(logger!=null?logger.LastError:"")+"\n"+session.LastFailure;
+        details.text = "Session ID　" + session.CurrentSessionId + "　／　Epoch " + session.SessionEpoch +
+            "\n準備状態　" + session.PreparationStatus +
+            $"\n確認応答　{session.AcknowledgedCount} / {session.SyncTargetCount}　　初期化済み参加者 {session.InitializedParticipants}人" +
+            "\n" + string.Join("　", registry.ParticipantClientNos.Select(client =>
+                "端末 " + client + (session.HasClientAcknowledged(client) ? " 確認済み" : " 確認待ち")));
+        string path = CurrentDirectory;
+        detailPath.text = path.Length > 66 ? path.Substring(0, 17) + "…" + path.Substring(path.Length - 48) : path;
+        detailPairHeading.text = logger.Data.PairLocked ? "ペア設定　固定中" : "次回のペア設定";
+        bool canChangeCount = !logger.Data.PairLocked && !session.IsResettingSession && !IsConfirmationOpen;
+        detailRoot.transform.Find("ControlledOne").GetComponent<UnityEngine.UI.Button>().interactable = canChangeCount;
+        detailRoot.transform.Find("ControlledTwo").GetComponent<UnityEngine.UI.Button>().interactable = canChangeCount;
+        detailSave.text = !string.IsNullOrEmpty(logger.LastError) ? "保存エラー　" + logger.LastError :
+            !string.IsNullOrEmpty(session.LastFailure) ? "準備エラー　" + session.LastFailure :
+            "保存状態　" + logger.SaveStatus + "　／　未保存 " + logger.UnsavedCount + "件";
+        detailSave.color = !string.IsNullOrEmpty(logger.LastError) || !string.IsNullOrEmpty(session.LastFailure)
+            ? new Color32(255,183,133,255) : new Color32(139,228,204,255);
         dialog.SetActive(IsConfirmationOpen);
         if (IsConfirmationOpen) prompt.text="設定を確認してセッションを準備しますか？\n次回："+TypeName(d.experimentType)+" ／ "+Mode(session.DraftMode)+" ／ セット "+session.DraftCardSetId+" ／ "+session.DraftExpectedParticipants+"人\n"+
             (d.experimentType=="Test"?"ID・端末対応登録は不要です。":"ペア "+d.pairId+"　参加者 "+d.participant1Id+" / "+d.participant2Id+"\n"+d.allocationGroup+"　"+d.trialOrder+"回目（ID・割り当てを確認してください）")+"\n保存済みデータは保持されます。"+(IsCompleted?"分類作業は正常に終了しています。":lobby!=null && lobby.IsExperimentStarted?"進行中の実験を中断します。":"")+"\n準備後も実験開始は手動です。";
@@ -434,24 +448,45 @@ public sealed class SessionResetUI : MonoBehaviour
         warning.color=new Color(1,.72f,.45f);
         detailRoot=Rect("Advanced",canvasRoot.transform,new Vector2(.5f,.5f),new Vector2(-928,282),new Vector2(1856,710)).gameObject;
         detailRoot.GetComponent<RectTransform>().pivot=new Vector2(0,1);
-        detailRoot.transform.localScale=Vector3.one*.76f;
-        var dbg=detailRoot.AddComponent<RoundedPanelGraphic>();dbg.color=ExperimenterUIColors.Background;
-        detailRoot.GetComponent<RectTransform>().sizeDelta=new Vector2(2440,922);
-        Text("DetailsTitle",detailRoot.transform,new Vector2(24,-16),new Vector2(1250,44),"詳細設定・ログ管理",28);
-        Button("CloseDetails",detailRoot.transform,new Vector2(1940,-16),new Vector2(346,44),"基本画面へ戻る",()=>showDetails=false);
-        details=Text("DetailsText",detailRoot.transform,new Vector2(24,-84),new Vector2(1690,196),"",19);
-        Button("CopySession",detailRoot.transform,new Vector2(24,-294),new Vector2(400,44),"Session IDをコピー",()=>GUIUtility.systemCopyBuffer=session.CurrentSessionId);
-        Button("OpenLogs",detailRoot.transform,new Vector2(444,-294),new Vector2(400,44),"現在の保存先を開く",()=>OpenPath(CurrentDirectory));
-        Button("CopyPath",detailRoot.transform,new Vector2(864,-294),new Vector2(400,44),"保存先パスをコピー",()=>GUIUtility.systemCopyBuffer=CurrentDirectory);
-        Button("Retry",detailRoot.transform,new Vector2(1284,-294),new Vector2(450,44),"保存を再試行",RetrySave);
-        Button("OpenAllLogs",detailRoot.transform,new Vector2(24,-354),new Vector2(530,44),"ExperimentLogs全体を開く",OpenFolder);
-        Button("OpenIndex",detailRoot.transform,new Vector2(614,-354),new Vector2(530,44),"session_index.csvを開く",()=>OpenPath(System.IO.Path.Combine(logger.OutputDirectory,"session_index.csv")));
-        Button("RebuildIndex",detailRoot.transform,new Vector2(1204,-354),new Vector2(530,44),"セッション一覧を再構築",()=>message=logger.RebuildIndex()?"セッション一覧を再構築しました":"再構築失敗：メタデータと保存先を確認してください");
-        Button("SafeReset",detailRoot.transform,new Vector2(934,-804),new Vector2(755,48),"試行を中断・再準備する…",RequestConfirmation);
+        var dbg=detailRoot.AddComponent<RoundedPanelGraphic>();
+        dbg.color=ExperimenterUIColors.Background;
+        dbg.raycastTarget=false;
+        Text("DetailsTitle",detailRoot.transform,new Vector2(24,-18),new Vector2(1200,55),"詳細設定・ログ管理",33).fontStyle=FontStyles.Bold;
+        Button("CloseDetails",detailRoot.transform,new Vector2(1486,-16),new Vector2(346,48),"基本画面へ戻る",()=>showDetails=false);
+
+        Panel("SessionCard",detailRoot.transform,new Vector2(24,-82),new Vector2(830,232),new Color32(20,40,55,255));
+        Text("SessionHeading",detailRoot.transform,new Vector2(46,-100),new Vector2(760,44),"接続・同期",27).fontStyle=FontStyles.Bold;
+        details=Text("DetailsText",detailRoot.transform,new Vector2(46,-155),new Vector2(784,142),"",21);
+        details.overflowMode=TextOverflowModes.Ellipsis;
+
+        Panel("LogsCard",detailRoot.transform,new Vector2(24,-330),new Vector2(830,354),new Color32(20,40,55,255));
+        Text("LogsHeading",detailRoot.transform,new Vector2(46,-346),new Vector2(760,45),"保存先・ログ操作",27).fontStyle=FontStyles.Bold;
+        detailSave=Text("SaveDetails",detailRoot.transform,new Vector2(46,-394),new Vector2(784,64),"",21);
+        detailSave.overflowMode=TextOverflowModes.Ellipsis;
+        detailPath=Text("SavePath",detailRoot.transform,new Vector2(46,-459),new Vector2(784,31),"",19);
+        detailPath.textWrappingMode=TextWrappingModes.NoWrap;
+        detailPath.overflowMode=TextOverflowModes.Ellipsis;
+        Button("OpenLogs",detailRoot.transform,new Vector2(46,-499),new Vector2(252,46),"現在の保存先を開く",()=>OpenPath(CurrentDirectory));
+        Button("CopyPath",detailRoot.transform,new Vector2(312,-499),new Vector2(252,46),"保存先パスをコピー",()=>GUIUtility.systemCopyBuffer=CurrentDirectory);
+        Button("Retry",detailRoot.transform,new Vector2(578,-499),new Vector2(252,46),"保存を再試行",RetrySave);
+        Button("OpenAllLogs",detailRoot.transform,new Vector2(46,-553),new Vector2(252,46),"全ログを開く",OpenFolder);
+        Button("OpenIndex",detailRoot.transform,new Vector2(312,-553),new Vector2(252,46),"セッション一覧を開く",()=>OpenPath(System.IO.Path.Combine(logger.OutputDirectory,"session_index.csv")));
+        Button("RebuildIndex",detailRoot.transform,new Vector2(578,-553),new Vector2(252,46),"一覧を再構築",()=>message=logger.RebuildIndex()?"セッション一覧を再構築しました":"再構築失敗：メタデータと保存先を確認してください");
+        Button("CopySession",detailRoot.transform,new Vector2(46,-607),new Vector2(252,46),"Session IDをコピー",()=>GUIUtility.systemCopyBuffer=session.CurrentSessionId);
+
+        Panel("NextSettingsCard",detailRoot.transform,new Vector2(872,-82),new Vector2(960,353),new Color32(20,40,55,255));
+        detailPairHeading = Text("NextSettingsHeading",detailRoot.transform,new Vector2(894,-100),new Vector2(910,44),"次回のペア設定",27);
+        detailPairHeading.fontStyle=FontStyles.Bold;
         if(logger!=null)dataManagementUI=new ExperimentDataManagementUI(logger,registry,controls.transform,japaneseFont,detailRoot.transform);
-        Button("ControlledOne",detailRoot.transform,new Vector2(24,-804),new Vector2(400,48),"次回の参加人数：1人",()=>SelectControlledCount(1));
-        Button("ControlledTwo",detailRoot.transform,new Vector2(444,-804),new Vector2(400,48),"次回の参加人数：2人",()=>SelectControlledCount(2));
-        Text("RetryHelp",detailRoot.transform,new Vector2(24,-866),new Vector2(1690,50),"準備元端末が戻らず同期が進まない場合は、保存状態を確認し全端末とRoomを再起動してください。",20);
+        Button("ControlledOne",detailRoot.transform,new Vector2(894,-266),new Vector2(442,46),"次回の参加人数：1人",()=>SelectControlledCount(1));
+        Button("ControlledTwo",detailRoot.transform,new Vector2(1360,-266),new Vector2(442,46),"次回の参加人数：2人",()=>SelectControlledCount(2));
+
+        Panel("RecoveryCard",detailRoot.transform,new Vector2(872,-451),new Vector2(960,233),new Color32(20,40,55,255));
+        Text("RecoveryHeading",detailRoot.transform,new Vector2(894,-467),new Vector2(900,44),"試行の復旧",27).fontStyle=FontStyles.Bold;
+        Text("RetryHelp",detailRoot.transform,new Vector2(894,-514),new Vector2(906,78),
+            "中断後の再準備は新しいセッションに保存します。同期が進まない場合は、保存状態を確認してください。",21);
+        Button("SafeReset",detailRoot.transform,new Vector2(894,-608),new Vector2(902,52),"試行を中断・再準備する…",RequestConfirmation)
+            .GetComponent<RoundedPanelGraphic>().color = new Color32(86,53,44,255);
         detailRoot.SetActive(false);
         dialog=Rect("Confirmation",canvasRoot.transform,new Vector2(.5f,.5f),Vector2.zero,new Vector2(1920,1080)).gameObject;
         var blocker=dialog.AddComponent<UnityEngine.UI.Image>();blocker.color=new Color(0,0,0,.96f);

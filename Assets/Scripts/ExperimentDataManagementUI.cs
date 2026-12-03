@@ -42,13 +42,12 @@ public sealed class ExperimentDataManagementUI
         method=Dropdown("VerificationMethod",panel,new Vector2(0,-184),new Vector2(820,48),new[]{"本人に端末番号を聞いて確認","対象者だけ接続・切断して本人に確認","その他（詳細設定に確認方法を入力）"});
         error=Text("MetadataStatus",panel,new Vector2(0,-250),new Vector2(1690,64),"",20);
         // Manual override/retry tools stay with technical details, not the main flow.
-        manualPair=Input("ManualPair",advanced,new Vector2(24,-430),"ペアID",440,p=>p.pairId,(p,v)=>p.pairId=v);
-        manual1=Input("ManualParticipant1",advanced,new Vector2(488,-430),"参加者1",440,p=>p.participant1Id,(p,v)=>p.participant1Id=v);
-        manual2=Input("ManualParticipant2",advanced,new Vector2(952,-430),"参加者2",440,p=>p.participant2Id,(p,v)=>p.participant2Id=v);
-        for(int i=0;i<4;i++){string g="G"+(i+1);Button("Manual"+g,advanced,new Vector2(24+i*420,-490),new Vector2(404,48),labels[i],()=>Edit(p=>p.allocationGroup=g));}
-        notes=Input("Notes",advanced,new Vector2(24,-550),"備考",1640,p=>p.notes,(p,v)=>p.notes=v);
-        verification=InputRaw("Verification",advanced,new Vector2(24,-610),"その他の確認方法",1640,200);
-        Text("ManualHelp",advanced,new Vector2(24,-730),new Vector2(1640,60),"ペア設定は開始時に確定します。中断後の再準備は別Session IDに保存します。\n備考に氏名を入力しないでください。アンケート終了は実験者が確認してください。",20);
+        manualPair=Input("ManualPair",advanced,new Vector2(894,-150),"ペアID",288,p=>p.pairId,(p,v)=>p.pairId=v);
+        manual1=Input("ManualParticipant1",advanced,new Vector2(1204,-150),"参加者1",288,p=>p.participant1Id,(p,v)=>p.participant1Id=v);
+        manual2=Input("ManualParticipant2",advanced,new Vector2(1514,-150),"参加者2",288,p=>p.participant2Id,(p,v)=>p.participant2Id=v);
+        for(int i=0;i<4;i++){string g="G"+(i+1);Button("Manual"+g,advanced,new Vector2(894+i*230,-207),new Vector2(216,46),g,()=>Edit(p=>p.allocationGroup=g));}
+        notes=Input("Notes",advanced,new Vector2(894,-325),"備考",908,p=>p.notes,(p,v)=>p.notes=v);
+        verification=InputRaw("Verification",advanced,new Vector2(894,-382),"その他の確認方法",908,200);
     }
     void Edit(Action<ExperimentDataPlan> action){var d=logger.Data.Draft;action(d);message=logger.Data.SetDraft(d)?"次回設定を変更しました。適用前に確認してください":"同期中は変更できません";}
     public void SetVisible(bool visible){panel.gameObject.SetActive(visible);if(visible)Refresh();}
@@ -86,7 +85,15 @@ public sealed class ExperimentDataManagementUI
         Sync(pair,d.pairId);Sync(p1,d.participant1Id);Sync(p2,d.participant2Id);Sync(notes,d.notes);Sync(manualPair,d.pairId);Sync(manual1,d.participant1Id);Sync(manual2,d.participant2Id);
         p2.gameObject.SetActive(!locked && logger.GetComponent<ExperimentSessionManager>().DraftExpectedParticipants==2);
         summary.text="次回候補："+d.trialOrder+"回目 ／ "+d.allocationGroup+"　割り当て一覧：1回目 → 2回目（研究計画と照合して確認）";
-        for(int i=0;i<4;i++)groups[i].GetComponent<RoundedPanelGraphic>().color=d.allocationGroup=="G"+(i+1)?ExperimenterUIColors.Accent:ExperimenterUIColors.Control;
+        for (int i=0;i<4;i++)
+        {
+            string group = "G" + (i + 1);
+            Color color = d.allocationGroup == group ? ExperimenterUIColors.Accent : ExperimenterUIColors.Control;
+            groups[i].GetComponent<RoundedPanelGraphic>().color=color;
+            var manual = advanced.Find("Manual"+group).GetComponent<UnityEngine.UI.Button>();
+            manual.interactable=settingsEnabled;
+            manual.GetComponent<RoundedPanelGraphic>().color=color;
+        }
         var next=registry.Network != null && registry.Network.IsReady ? registry.ParticipantClientNos.ToArray() : Array.Empty<int>();var nextKeys=next.Select(logger.Data.DeviceKey).ToArray();
         if(!clients.SequenceEqual(next) || !keys.SequenceEqual(nextKeys) || displayedSession!=m?.sessionId || displayedConnectionRevision!=registry.ConnectionRevision)
         {
