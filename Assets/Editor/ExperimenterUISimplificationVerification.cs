@@ -53,7 +53,7 @@ public static class ExperimenterUISimplificationVerification
                 UnityEngine.UI.Button Button(string path)=>canvas.transform.Find(path).GetComponent<UnityEngine.UI.Button>();
                 string tag=type+"/"+count;
                 Check(service.Draft.experimentType=="Test"&&service.Applied.plan.pairId==""&&host.lobby.IsExperimentStarted,tag+" Test runs with no IDs or bindings");
-                Check(!basic.Find("ExperimentDataManagement").gameObject.activeSelf&&basic.Find("Normal").gameObject.activeSelf,tag+" Test hides pair/PID/group/order controls");
+                Check(!basic.Find("ExperimentDataManagement").gameObject.activeSelf&&!basic.Find("Normal").gameObject.activeSelf,tag+" Test hides pair/PID/group/order controls");
                 if(type=="Pilot"&&count==1)ExperimenterControlPanelVerification.Capture(host,"simplified-test");
                 var processor=Activator.CreateInstance(host.net.GetType().Assembly.GetType("Styly.NetSync.MessageProcessor",true),new object[]{false});ParticipantVerificationSession.Set(host.net,"_messageProcessor",processor);
                 var map=(Dictionary<int,string>)processor.GetType().GetField("_clientNoToDeviceId",Flags).GetValue(processor);foreach(var person in people)map[person.net.ClientNo]="headset-"+person.net.ClientNo;
@@ -100,46 +100,55 @@ public static class ExperimenterUISimplificationVerification
                 ui.PerformNextAction();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);ui.Refresh();Check(ui.NextAction=="running",tag+" manual primary Start guides classification");
                 void Complete(bool independent)
                 {
+                    ui.Refresh();
+                    var reading = canvas.transform.Find("Monitoring/ReadOnlyStatus").GetComponent<TMP_Text>();
+                    Check(reading.text.Contains(independent ? "独立回答中" : "共同分類中"),
+                        tag+" monitor follows " + (independent ? "private" : "shared") + " phase");
                     if(independent)
                     {
                         foreach(var person in people)foreach(string id in person.answers.AnswerCardIds)Check(person.privateBoard.TryPlaceCard(id,"B"),tag+" independent "+person.net.ClientNo+"/"+id);
                         ParticipantVerificationSession.Tick(group,3);foreach(var person in people)Check(person.submission.TrySubmit(),tag+" submit "+person.net.ClientNo);ParticipantVerificationSession.Tick(group,12);
                     }
                     foreach(string id in people[0].placements.CardIds)Check(people[0].placements.SendPlacement(id,"C"),tag+" shared "+id);
-                    ParticipantVerificationSession.Tick(group,4);foreach(var person in people)person.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(group,6);ui.Refresh();
+                    ParticipantVerificationSession.Tick(group,4); ui.Refresh();
+                    Check(reading.text.Contains("共同分類中") && reading.text.Contains("C　") &&
+                        reading.text.Contains(people[0].placements.GetCard(people[0].placements.CardIds.First()).GetComponent<PilotCardFace>().EventName.text),
+                        tag+" monitor lists synchronized cards by tier");
+                    foreach(var person in people)person.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(group,6);ui.Refresh();
                 }
-                Complete(false);Check(ui.NextAction=="second"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
+                Complete(false);Check(ui.NextAction=="survey"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
                 var oldBytes=Directory.GetFiles(logger.SessionDirectory(first),"*.csv").ToDictionary(p=>p,File.ReadAllBytes);
                 // A save failure must block all continuation, even after a completed result.
                 var original=typeof(ExperimentLogger).GetField("store",Flags).GetValue(logger);string bad=Path.GetFullPath(folder+"/bad-"+Guid.NewGuid().ToString("N"));File.WriteAllText(bad,"blocks directory");ParticipantVerificationSession.Set(logger,"store",new ExperimentCsvLogStore(bad));logger.RecordEvent("UI_SAVE_FAILURE",Guid.NewGuid().ToString("N"));ui.Refresh();
                 Check(ui.NextAction=="retry"&&!ui.CanReset&&logger.UnsavedCount>0,tag+" failed save blocks next trial");
                 if(type=="Main"&&count==2){ExperimenterControlPanelVerification.Capture(host,"simplified-save-error");Button("Collapse").onClick.Invoke();ui.Refresh();Check(canvas.transform.Find("ImportantWarning").GetComponent<TMP_Text>().text!="",tag+" save warning remains visible while collapsed");Button("Collapse").onClick.Invoke();}
                 ui.PerformNextAction();Check(host.session.CurrentSessionId==first,tag+" failed retry never resets");ParticipantVerificationSession.Set(logger,"store",original);Check(logger.RetrySave(),tag+" queued save recovers");oldBytes=Directory.GetFiles(logger.SessionDirectory(first),"*.csv").ToDictionary(p=>p,File.ReadAllBytes);ui.Refresh();
+                var lockedPlan = service.Draft.Signature;
+                Button("Details").onClick.Invoke();ui.Refresh();Button("Advanced/CloseDetails").onClick.Invoke();ui.Refresh();
+                Check(!service.SuggestNewPair(type) && service.Draft.Signature==lockedPlan && !host.session.StartNewSession(),
+                    tag+" saved first trial cannot be repeated and details preserve pair IDs");
+                ui.PerformNextAction();Check(ui.NextAction=="second",tag+" manual questionnaire acknowledgement unlocks second trial");
                 ui.PerformNextAction();Check(ui.IsConfirmationOpen&&service.Draft.trialOrder==2&&service.Draft.participant1Id=="P001"&&host.session.CurrentSessionId==first,tag+" second action inherits Draft and asks before Reset");
                 ui.ConfirmReset();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,16);ui.Refresh();
                 Check(service.Applied.plan.trialOrder==2&&host.session.SessionMode==ExperimentManager.ExperimentMode.Proposed&&host.session.CurrentCardSetId=="B"&&ui.NextAction=="binding"&&!host.lobby.CanStart,tag+" second trial resets and requires fresh device confirmation");
                 ConfirmDevices();ui.PerformNextAction();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);Complete(true);
-                Check(ui.NextAction=="pair"&&logger.AreRequiredAnswersSaved,tag+" two saved trials offer next pair with questionnaire guide");
+                Check(ui.NextAction=="survey"&&logger.AreRequiredAnswersSaved,tag+" two saved trials offer next pair with questionnaire guide");
                 Check(oldBytes.All(p=>File.ReadAllBytes(p.Key).SequenceEqual(p.Value)),tag+" first-trial CSVs unchanged after second trial");
                 if(type=="Main"&&count==2){ExperimenterControlPanelVerification.Capture(host,"simplified-pair-complete");ExperimenterControlPanelVerification.Capture(host,"simplified-main-1280x800",1280,800);}
                 string second=host.session.CurrentSessionId;
-                Button("Details").onClick.Invoke();ui.Refresh();Button("Advanced/Order1").onClick.Invoke();ui.Refresh();
-                Check(service.Draft.trialOrder==1&&service.Draft.pairId=="001"&&service.Draft.participant1Id=="P001"&&host.session.CurrentSessionId==second,tag+" manual retry preserves IDs and does not reset or overwrite");
-                Button("Advanced/RestoreApplied").onClick.Invoke();Button("Advanced/CloseDetails").onClick.Invoke();ui.Refresh();
+                Check(!service.ClosePair() && !service.SuggestNewPair(type),tag+" pair stays locked until final questionnaire confirmation");
+                ui.PerformNextAction();Check(ui.NextAction=="pair",tag+" final questionnaire acknowledgement enables pair closure");
                 ui.PerformNextAction();ui.Refresh();
                 Check(service.Draft.pairId=="002"&&service.Draft.participant1Id=="P00"+(count==2?"3":"2")&&service.Draft.trialOrder==1&&host.session.CurrentSessionId==second&&ui.NextAction=="prepare",tag+" next pair is a proposal only; no automatic Reset or Start");
                 ui.PerformNextAction();Check(ui.IsConfirmationOpen,tag+" next pair still requires preparation confirmation");ui.CancelReset();
                 foreach(var e in group) {EditorSceneManager.ClosePreviewScene(e.scene);owned.Remove(e);}
             }
-            // A manually selected second trial alone must not imply pair completion.
-            var only=ProposedRevealVerification.CreateEndpoint(1,1,true);owned.Add(only);var solo=new[]{only};var admin=ParticipantVerificationSession.Host(solo,owned,ExperimentManager.ExperimentMode.Normal);var endpoints=solo.Concat(new[]{admin}).ToArray();
-            var recorder=admin.components.OfType<ExperimentLogger>().Single();recorder.Data.SetDraft(new ExperimentDataPlan{experimentType="Main",pairId="999",participant1Id="P999",allocationGroup="G2",trialOrder=2});
-            ParticipantVerificationSession.Prepare(admin,solo,ExperimentManager.ExperimentMode.Normal,"B",false);
-            var soloProcessor=Activator.CreateInstance(admin.net.GetType().Assembly.GetType("Styly.NetSync.MessageProcessor",true),new object[]{false});ParticipantVerificationSession.Set(admin.net,"_messageProcessor",soloProcessor);
-            ((Dictionary<int,string>)soloProcessor.GetType().GetField("_clientNoToDeviceId",Flags).GetValue(soloProcessor))[1]="solo-device";
-            Check(recorder.Data.ConfirmBinding("P999",1,"Operator checked participant and headset")&&admin.lobby.StartExperiment(),"manual second-only fixture starts explicitly");ProposedRevealVerification.Deliver(admin,only);ParticipantVerificationSession.Tick(endpoints,4);
-            foreach(string id in only.placements.CardIds)only.placements.SendPlacement(id,"C");ParticipantVerificationSession.Tick(endpoints,4);only.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(endpoints,6);
-            var review=admin.session.EnsureResetUI();review.Refresh();Check(recorder.Data.Applied.status=="completed"&&review.NextAction=="review","second trial without a saved first trial never claims two completed trials");
+            var only=ProposedRevealVerification.CreateEndpoint(1,1,true);owned.Add(only);
+            var admin=ParticipantVerificationSession.Host(new[]{only},owned,ExperimentManager.ExperimentMode.Normal);
+            var recorder=admin.components.OfType<ExperimentLogger>().Single();
+            recorder.Data.SetDraft(new ExperimentDataPlan{experimentType="Main",pairId="999",participant1Id="P999",allocationGroup="G2",trialOrder=2});
+            Check(!admin.session.StartNewSession() && recorder.Data.ValidatePreparation().Contains("1回目"),
+                "second trial is rejected without a saved first trial");
             report.passed=true;
         }
         catch(Exception e){report.failure=e.ToString();Debug.LogException(e);}

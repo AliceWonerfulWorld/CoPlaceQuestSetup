@@ -17,6 +17,8 @@ public static class ExperimenterControlPanelSetup
         Directory.CreateDirectory("Assets/Resources"); AssetDatabase.Refresh();
         string[] sources = { "SessionResetUI", "ExperimentSessionManager", "ExperimentLobbyController", "ExperimentLogger", "ExperimentDataManagementUI", "ExperimentDataPlan", "ExperimentDataManagement" };
         string glyphs = string.Concat(sources.Select(n => File.ReadAllText("Assets/Scripts/" + n + ".cs")));
+        const string cardManifest = "coplace_pilot_kit/metadata/card_manifest.csv";
+        if (File.Exists(cardManifest)) glyphs += File.ReadAllText(cardManifest);
         glyphs += string.Concat(Enumerable.Range(32,95).Select(x => (char)x));
         glyphs = new string(glyphs.Where(c => !char.IsControl(c)).Distinct().OrderBy(c => c).ToArray());
         var font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(path);

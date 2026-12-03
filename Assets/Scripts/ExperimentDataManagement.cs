@@ -16,6 +16,50 @@ public sealed class ExperimentDataManagement
     readonly Dictionary<string,ExperimentDataStore.Metadata> metadata=new Dictionary<string,ExperimentDataStore.Metadata>();
     readonly Dictionary<int,ExperimentDataStore.Binding> bindings=new Dictionary<int,ExperimentDataStore.Binding>();
     string bindingSession, checkedSecondSession;
+    string questionnaireSession, closedPairSession, retrySession;
+    private static bool IsResearch(ExperimentDataStore.Metadata m) => m != null && m.plan.experimentType != "Test";
+    private static bool IsSaved(ExperimentDataStore.Metadata m) => m != null && m.status == "completed" && m.saveStatus == "complete";
+    private static bool SamePair(ExperimentDataPlan a, ExperimentDataPlan b) =>
+        a.experimentType == b.experimentType && a.pairId == b.pairId &&
+        a.participant1Id == b.participant1Id && a.participant2Id == b.participant2Id &&
+        a.allocationGroup == b.allocationGroup;
+    public bool PairLocked
+    {
+        get
+        {
+            var m = IsAdmin ? Get(session.CurrentSessionId) : null;
+            return IsResearch(m) && m.sessionId != closedPairSession;
+        }
+    }
+    public bool QuestionnaireAcknowledged => !string.IsNullOrEmpty(questionnaireSession) && questionnaireSession == session.CurrentSessionId;
+
+    public bool AcknowledgeQuestionnaire()
+    {
+        var m = IsAdmin ? Applied : null;
+        if (!PairLocked || !IsSaved(m) || !session.GetComponent<ExperimentLogger>().AreRequiredAnswersSaved) return false;
+        questionnaireSession = m.sessionId;
+        return true;
+    }
+
+    public bool ClosePair()
+    {
+        var m = IsAdmin ? Applied : null;
+        if (!PairLocked || !IsSaved(m) || m.plan.trialOrder != 2 || !QuestionnaireAcknowledged || !HasSavedFirstTrial()) return false;
+        closedPairSession = m.sessionId;
+        return true;
+    }
+
+    internal bool AuthorizeRetry()
+    {
+        var m = IsAdmin ? Applied : null;
+        if (!PairLocked || m == null || IsSaved(m)) return false;
+        var previous = m.plan.Copy();
+        if (!SetDraft(previous)) return false;
+        retrySession = m.sessionId;
+        return true;
+    }
+
+    internal void ClearRetry() => retrySession = null;
     bool savedFirstTrial;
     public ExperimentDataManagement(ExperimentSessionManager s,ExperimentParticipantRegistry r,Func<string> path,string observerRunId=null){session=s;registry=r;root=path;run=observerRunId??Guid.NewGuid().ToString("N");}
     bool IsAdmin=>registry!=null && registry.IsLocalExperimenter && !Application.isMobilePlatform;
@@ -31,16 +75,44 @@ public sealed class ExperimentDataManagement
     {
         if(!IsAdmin || session.IsResettingSession || value==null)return false;
         if(value.experimentType!="Test"&&value.experimentType!="Pilot"&&value.experimentType!="Main")return false;
+        if (PairLocked)
+        {
+            var active = Get(session.CurrentSessionId);
+            if (!SamePair(active.plan, value) || (value.trialOrder != active.plan.trialOrder &&
+                (active.plan.trialOrder != 1 || value.trialOrder != 2 || !IsSaved(active) || !QuestionnaireAcknowledged)))
+                return false;
+        }
         draft=value.Copy();
         if(IsControlled && draft.TryCondition(out var mode,out string set))session.SetDraft(mode,set,session.DraftExpectedParticipants);
         return true;
     }
-    public bool CanSelect(ExperimentManager.ExperimentMode mode,string set)=>!IsControlled || draft.TryCondition(out var m,out string s)&&mode==m&&set==s;
+    public bool CanSelect(ExperimentManager.ExperimentMode mode,string set,int count) =>
+        (!PairLocked || Get(session.CurrentSessionId).expectedParticipantCount == count) &&
+        (!IsControlled || draft.TryCondition(out var m,out string s) && mode==m && set==s);
     public string ValidatePreparation()
     {
         var error=draft.Validate(session.DraftExpectedParticipants,session.DraftMode,session.DraftCardSetId);
         if(error!="")return error;
-        try{return new ExperimentDataStore(root()).ValidateCohort(draft);}catch{return "メタデータを確認できません。保存先を確認してください";}
+        try
+        {
+            var active = Get(session.CurrentSessionId);
+            if (PairLocked && (!SamePair(active.plan, draft) || active.expectedParticipantCount != session.DraftExpectedParticipants))
+                return "ペア情報は固定されています";
+            if (draft.experimentType == "Test") return "";
+            var store = new ExperimentDataStore(root());
+            var trials = store.ReadAll().Where(m => m.plan.experimentType == draft.experimentType && m.plan.pairId == draft.pairId).ToArray();
+            if (trials.Any(m => m.plan.trialOrder == draft.trialOrder && IsSaved(m)))
+                return "保存済みの試行は再実施できません";
+            if (draft.trialOrder == 2 && !trials.Any(m => m.plan.trialOrder == 1 && IsSaved(m) && SamePair(m.plan, draft)))
+                return "1回目の結果保存が必要です";
+            if (PairLocked && active.plan.trialOrder == draft.trialOrder && retrySession != active.sessionId)
+                return "詳細設定で再準備・中断を確認してください";
+            if (PairLocked && active.plan.trialOrder != draft.trialOrder &&
+                (active.plan.trialOrder != 1 || draft.trialOrder != 2 || !IsSaved(active) || !QuestionnaireAcknowledged))
+                return "1回目の保存とアンケートの確認が必要です";
+            return store.ValidateCohort(draft);
+        }
+        catch{return "メタデータを確認できません。保存先を確認してください";}
     }
     internal void Prepare(string id,long epoch,string utc)
     {
@@ -102,7 +174,7 @@ public sealed class ExperimentDataManagement
         LastError="";
         try
         {
-            if(!IsAdmin || session.IsResettingSession)return false;
+            if(!IsAdmin || session.IsResettingSession || PairLocked)return false;
             return SetDraft(new ExperimentDataStore(root()).SuggestNewPair(type,session.DraftExpectedParticipants,metadata.Values));
         }
         catch(Exception e){LastError="ID候補を作成できません。メタデータを確認してください："+e.Message;return false;}
@@ -147,7 +219,7 @@ public sealed class ExperimentDataManagement
     }
     public bool PrepareSecondDraft()
     {
-        var m=Applied;if(!IsAdmin || m==null || m.status!="completed" || m.saveStatus!="complete" || m.plan.experimentType=="Test" || m.plan.trialOrder!=1)return false;
+        var m=Applied;if(!QuestionnaireAcknowledged || !IsAdmin || m==null || m.status!="completed" || m.saveStatus!="complete" || m.plan.experimentType=="Test" || m.plan.trialOrder!=1)return false;
         var next=m.plan.Copy();next.trialOrder=2;if(!SetDraft(next))return false;next.TryCondition(out var mode,out string set);return session.SetDraft(mode,set,m.expectedParticipantCount);
     }
 }

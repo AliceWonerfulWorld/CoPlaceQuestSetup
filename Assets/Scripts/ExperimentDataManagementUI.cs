@@ -47,14 +47,8 @@ public sealed class ExperimentDataManagementUI
         for(int i=0;i<4;i++){string g="G"+(i+1);Button("Manual"+g,advanced,new Vector2(24+i*420,-490),new Vector2(404,48),labels[i],()=>Edit(p=>p.allocationGroup=g));}
         notes=Input("Notes",advanced,new Vector2(24,-550),"備考",1640,p=>p.notes,(p,v)=>p.notes=v);
         verification=InputRaw("Verification",advanced,new Vector2(24,-610),"その他の確認方法",1640,200);
-        Button("Order1",advanced,new Vector2(24,-670),new Vector2(300,48),"手動：1回目を再試行",()=>Retry(1));
-        Button("Order2",advanced,new Vector2(340,-670),new Vector2(300,48),"手動：2回目を再試行",()=>Retry(2));
-        Button("RestoreApplied",advanced,new Vector2(656,-670),new Vector2(440,48),"現在のペア設定を次回へ戻す",()=>{var m=logger.Data.Applied;if(m!=null)Edit(p=>Copy(m.plan,p));});
-        Text("ManualHelp",advanced,new Vector2(24,-730),new Vector2(1640,60),"ID・割り当ては次回設定だけを変更します。再試行も確認ダイアログを経て別Session IDに保存します。\n備考に氏名を入力しないでください。アンケート終了は実験者が確認してください。",20);
+        Text("ManualHelp",advanced,new Vector2(24,-730),new Vector2(1640,60),"ペア設定は開始時に確定します。中断後の再準備は別Session IDに保存します。\n備考に氏名を入力しないでください。アンケート終了は実験者が確認してください。",20);
     }
-    static void Copy(ExperimentDataPlan from,ExperimentDataPlan to)
-    {to.experimentType=from.experimentType;to.pairId=from.pairId;to.participant1Id=from.participant1Id;to.participant2Id=from.participant2Id;to.allocationGroup=from.allocationGroup;to.trialOrder=from.trialOrder;to.notes=from.notes;}
-    void Retry(int order){var m=logger.Data.Applied;if(m==null)return;Edit(p=>{Copy(m.plan,p);p.trialOrder=order;});}
     void Edit(Action<ExperimentDataPlan> action){var d=logger.Data.Draft;action(d);message=logger.Data.SetDraft(d)?"次回設定を変更しました。適用前に確認してください":"同期中は変更できません";}
     public void SetVisible(bool visible){panel.gameObject.SetActive(visible);if(visible)Refresh();}
     void Bind(int slot)
@@ -75,11 +69,21 @@ public sealed class ExperimentDataManagementUI
     public void Refresh()
     {
         var d=logger.Data.Draft;var m=logger.Data.Applied;
-        bool settingsEnabled=!logger.GetComponent<ExperimentSessionManager>().IsResettingSession;
+        bool settingsEnabled=!logger.GetComponent<ExperimentSessionManager>().IsResettingSession && !logger.Data.PairLocked;
         foreach(var field in new[]{pair,p1,p2,manualPair,manual1,manual2,notes})field.interactable=settingsEnabled;
         foreach(var button in groups)button.interactable=settingsEnabled;
+        bool locked = logger.Data.PairLocked;
+        pair.gameObject.SetActive(!locked);
+        p1.gameObject.SetActive(!locked);
+        summary.gameObject.SetActive(!locked);
+        foreach(var button in groups)button.gameObject.SetActive(!locked);
+        panel.Find("BindingHelp").gameObject.SetActive(locked);
+        connections.gameObject.SetActive(locked);
+        device1.gameObject.SetActive(locked);
+        bind1.gameObject.SetActive(locked);
+        method.gameObject.SetActive(locked);
         Sync(pair,d.pairId);Sync(p1,d.participant1Id);Sync(p2,d.participant2Id);Sync(notes,d.notes);Sync(manualPair,d.pairId);Sync(manual1,d.participant1Id);Sync(manual2,d.participant2Id);
-        p2.gameObject.SetActive(logger.GetComponent<ExperimentSessionManager>().DraftExpectedParticipants==2);
+        p2.gameObject.SetActive(!locked && logger.GetComponent<ExperimentSessionManager>().DraftExpectedParticipants==2);
         summary.text="次回候補："+d.trialOrder+"回目 ／ "+d.allocationGroup+"　割り当て一覧：1回目 → 2回目（研究計画と照合して確認）";
         for(int i=0;i<4;i++)groups[i].GetComponent<RoundedPanelGraphic>().color=d.allocationGroup=="G"+(i+1)?ExperimenterUIColors.Accent:ExperimenterUIColors.Control;
         var next=registry.Network != null && registry.Network.IsReady ? registry.ParticipantClientNos.ToArray() : Array.Empty<int>();var nextKeys=next.Select(logger.Data.DeviceKey).ToArray();
