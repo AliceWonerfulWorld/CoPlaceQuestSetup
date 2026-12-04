@@ -187,6 +187,7 @@ public sealed class ExperimentDataManagement
             if(!IsAdmin || session.IsResettingSession || session.Lobby==null)throw new InvalidOperationException("接続と準備完了を確認してください");
             var m=Get(session.CurrentSessionId);EnsureBindingSession();
             if(m==null || !new[]{m.plan.participant1Id,m.plan.participant2Id}.Contains(participantId) || !ExperimentDataPlan.ParticipantId(participantId))throw new InvalidOperationException("適用済みの参加者IDを選択してください");
+            if (!string.IsNullOrEmpty(m.finishedAtUtc)) throw new InvalidOperationException("終了した試行の参加者対応は変更できません");
             if(!registry.IsRegisteredParticipant(client) || registry.Network.GetClientVariable(ExperimentParticipantRegistry.RoleVariable,client)!="Participant" || DeviceKey(client)=="")throw new InvalidOperationException("参加者端末の接続・端末識別を確認してください");
             if(string.IsNullOrWhiteSpace(confirmationReason)||confirmationReason.Length>200)throw new InvalidOperationException("端末を確認した方法を入力してください");
             // One PID per current connection; re-confirmation is explicit, never inferred.

@@ -107,9 +107,26 @@ public static class ExperimentDataManagementVerification
             Check(host.lobby.StartExperiment(),"Main Proposed starts with correct assigned condition");foreach(var peer in people)ProposedRevealVerification.Deliver(host,peer);ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),4);
             foreach(string id in people[0].answers.AnswerCardIds)Check(people[0].privateBoard.TryPlaceCard(id,"A"),"Main independent placement "+id);
             ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),3);Check(people[0].submission.TrySubmit(),"Main independent submission");ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),12);
+            var bindingPath = Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId), "participant_bindings.csv");
+            var confirmedBindings = File.ReadAllBytes(bindingPath);
+            host.net.OnAvatarDisconnected.Invoke(1);
+            deviceMap.Remove(1);
+            Check(!service.TryResolveParticipant(1, out _) && logger.RetrySave() &&
+                confirmedBindings.SequenceEqual(File.ReadAllBytes(bindingPath)), "replaying saved Reveal after disconnect preserves bindings during a trial");
+            deviceMap[1] = "verification-headset-one";
+            Check(!service.TryResolveParticipant(1, out _) && service.ConfirmBinding("P010",1,"Operator checked headset after reconnect") &&
+                ExperimentCsvLogStore.ReadCsv(bindingPath).Count == 3, "reconnect requires explicit confirmation and appends valid history");
             foreach(string id in people[0].placements.CardIds)Check(people[0].placements.SendPlacement(id,"C"),"Main shared placement "+id);
             ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),4);people[0].agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),6);
             Check(service.Applied.status=="completed" && service.Applied.saveStatus=="complete" && logger.IndependentSaveStatus=="保存済み","Main Proposed completes with saved independent and final CSVs");
+            var completedBindings = File.ReadAllBytes(bindingPath);
+            host.net.OnAvatarDisconnected.Invoke(1);
+            deviceMap.Remove(1);
+            Check(logger.TryFlushBeforeReset() && logger.RetrySave() &&
+                completedBindings.SequenceEqual(File.ReadAllBytes(bindingPath)), "completed Proposed bindings survive disconnect, Reset flush and save retry");
+            deviceMap[1] = "verification-headset-one";
+            Check(!service.ConfirmBinding("P010",1,"Post-completion reconnect") &&
+                completedBindings.SequenceEqual(File.ReadAllBytes(bindingPath)), "finished trial rejects new binding confirmations");
             Check(!ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(firstSession),"phase_events.csv")).Any(row=>row.Length>3 && row[3]=="SESSION_ABORTED"),"normal first Main trial never becomes aborted on next preparation");
             var phase=ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId),"phase_events.csv"));
             var bindingRows=ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId),"participant_bindings.csv"));

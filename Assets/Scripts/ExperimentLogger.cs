@@ -252,7 +252,11 @@ public sealed class ExperimentLogger : MonoBehaviour
         entry.Condition = "Proposed"; entry.SnapshotId = snapshot.id;
         entry.IndependentAnswers = snapshot.participants.SelectMany(p => p.answers.Select(a => new ExperimentCsvLogStore.IndependentAnswer {
             ClientId = p.clientNo, CardId = a.cardId, Tier = a.tier, SelectedAt = a.selectedAt, SubmissionId = p.submissionId })).ToArray();
-        if(entry.Metadata!=null)Data.RecordCohort(entry.Metadata,snapshot.participants.Select(p=>p.clientNo).ToArray());
+        // Replaying a committed Reveal must not evaluate its past cohort against today's connections.
+        if (entry.Metadata != null && string.IsNullOrEmpty(entry.Metadata.finishedAtUtc) &&
+            !finalAgreement.IsBoardConfirmed && !savedIndependent.Contains(entry.SessionId) &&
+            !File.Exists(Path.Combine(SessionDirectory(entry.SessionId), "independent_answers.csv")))
+            Data.RecordCohort(entry.Metadata, snapshot.participants.Select(p => p.clientNo).ToArray());
         pending.Enqueue(entry); Drain();
     }
     private void CaptureSnapshot()
