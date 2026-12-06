@@ -1,0 +1,36 @@
+{
+  "before": {
+    "url": "",
+    "participantEntry": "",
+    "districtEntry": "",
+    "pilotValue": "",
+    "mainValue": ""
+  },
+  "afterFirst": {
+    "url": "",
+    "participantEntry": "",
+    "districtEntry": "",
+    "pilotValue": "",
+    "mainValue": "",
+    "trialEntry": "",
+    "firstValue": "",
+    "secondValue": ""
+  },
+  "afterSecond": {
+    "url": "",
+    "participantEntry": "",
+    "districtEntry": "",
+    "pilotValue": "",
+    "mainValue": "",
+    "trialEntry": "",
+    "firstValue": "",
+    "secondValue": ""
+  },
+  "exit": {
+    "url": "",
+    "participantEntry": "",
+    "districtEntry": "",
+    "pilotValue": "",
+    "mainValue": ""
+  }
+}
