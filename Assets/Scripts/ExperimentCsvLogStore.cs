@@ -308,7 +308,7 @@ public sealed class ExperimentCsvLogStore
     }
 
     private static string Escape(string value) => "\"" + (value ?? "").Replace("\"", "\"\"") + "\"";
-    private static void WriteAtomic(string path, IEnumerable<string[]> rows)
+    internal static void WriteAtomic(string path, IEnumerable<string[]> rows)
     {
         string temporary = path + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))

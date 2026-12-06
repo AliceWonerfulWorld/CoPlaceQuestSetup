@@ -123,7 +123,12 @@ public class ExperimentLobbyController : MonoBehaviour
         Debug.Log("[Experiment Start Requested] Waiting for shared Start echo", this);
         return true;
     }
-    public void StartFromUI() => StartExperiment();
+    public void StartFromUI()
+    {
+        var ui = sessionManager != null ? sessionManager.GetComponent<SessionResetUI>() : null;
+        if (ui != null) ui.PerformNextActionForStart();
+        else if (sessionManager != null && sessionManager.GetComponent<ExperimentLogger>()?.Data.PairLocked != true) StartExperiment();
+    }
     public void NewSessionFromUI() { if (CanNewSession) sessionManager.RequestResetFromUI(); }
     public void SelectNormal() { if (experimentManager != null) experimentManager.SetMode(ExperimentManager.ExperimentMode.Normal); }
     public void SelectProposed() { if (experimentManager != null) experimentManager.SetMode(ExperimentManager.ExperimentMode.Proposed); }

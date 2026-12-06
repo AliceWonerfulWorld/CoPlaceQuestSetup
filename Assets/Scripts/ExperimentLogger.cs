@@ -34,7 +34,8 @@ public sealed class ExperimentLogger : MonoBehaviour
     private string liveSession;
     private ExperimentCsvLogStore.Observation pendingAbort;
     private float nextRetry;
-    private string preparedSession, cardLoggingSession;
+    private string preparedSession, cardLoggingSession, interruptedCardSession;
+    public bool CardObservationInterrupted => sessionManager != null && interruptedCardSession == sessionManager.CurrentSessionId;
     private NormalPlacementSync placement;
     private ExperimentCsvLogStore.Observation audioStart, audioEnd, playingMarker;
     private GameObject audioMarkerObject;
@@ -181,7 +182,10 @@ public sealed class ExperimentLogger : MonoBehaviour
         string id = cardLoggingSession;
         cardLoggingSession = null;
         if (id != null && id == sessionManager.CurrentSessionId && !finalAgreement.IsBoardConfirmed)
+        {
+            interruptedCardSession = id;
             RecordEvent("CARD_LOG_OBSERVATION_INTERRUPTED", id + ":CARD_LOG_OBSERVATION_INTERRUPTED");
+        }
     }
 
     private void OnPlacementChanged(string key, string previous, string raw)

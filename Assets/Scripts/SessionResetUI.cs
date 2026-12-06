@@ -5,7 +5,7 @@ using UnityEngine;
 
 // One scene-local owner; command safety remains in the session/lobby/logger APIs.
 [DisallowMultipleComponent]
-public sealed class SessionResetUI : MonoBehaviour
+public sealed partial class SessionResetUI : MonoBehaviour
 {
     [SerializeField] private TMP_FontAsset japaneseFont;
     private ExperimentSessionManager session;
@@ -82,29 +82,32 @@ public sealed class SessionResetUI : MonoBehaviour
             if(session.IsResettingSession)return "sync";
             if(logger==null || !logger.IsOperational)return "unavailable";
             if(logger.LastError!="")return "retry";
+            ObserveWorkflow();
+            if (Research && workflowSuspended) return "paused";
             if(IsCompleted && !CompletedAndSaved)return "saving";
             if(!IsCompleted && lobby!=null && lobby.HasStartRequestedOrStarted)return lobby.IsExperimentStarted?"running":"starting";
             if (IsCompleted && logger.Data.PairLocked)
             {
                 var applied = logger.Data.Applied;
                 if (applied.plan.trialOrder == 2 && !logger.Data.HasSavedFirstTrial()) return "review";
-                if (!logger.Data.QuestionnaireAcknowledged) return "survey";
-                return applied.plan.trialOrder == 1 ? "second" : "pair";
+                return ResearchEndAction();
             }
             if(!session.HasAppliedSettings || !logger.IsPreparedInCurrentRun || session.HasDraftChanges || logger.Data.HasDraftChanges || IsCompleted) return "prepare";
-            if(lobby!=null && lobby.CanStart)return "start";
+            if(lobby!=null && lobby.CanStart)return Research ? ResearchStartAction() : "start";
             if(logger.Data.Applied?.plan.experimentType!="Test" && logger.Data.StartBlockReason!="")return "binding";
             return "waiting";
         }
     }
+    internal void PerformNextActionForStart() { if (NextAction == "start") PerformNextAction(); }
     public void PerformNextAction()
     {
-        if(!IsAdmin || IsConfirmationOpen || (logger != null && logger.IsAudioSyncPlaying))return;
-        switch(NextAction)
+        if(!IsAdmin || IsConfirmationOpen || (omissionDialog != null && omissionDialog.activeSelf) || (logger != null && logger.IsAudioSyncPlaying))return;
+        string action = NextAction;
+        if (PerformWorkflowAction(action)) { Refresh(); return; }
+        switch(action)
         {
             case "retry": RetrySave();break;
             case "prepare": RequestConfirmation();break;
-            case "survey": if(logger.Data.AcknowledgeQuestionnaire())message="アンケートの回答完了を確認しました";break;
             case "second": if(logger.Data.PrepareSecondDraft())RequestConfirmation();else message="1回目の正常終了・保存完了を確認してください";break;
             case "pair": message=logger.Data.ClosePair() && logger.Data.SuggestNewPair(logger.Data.Draft.experimentType)?"新しいペアのID候補です。IDと割り当てを確認して準備してください":logger.Data.LastError;break;
             case "start": lobby.StartExperiment();break;
@@ -150,23 +153,41 @@ public sealed class SessionResetUI : MonoBehaviour
                 : "右側の提出人数と公開状態を確認してください。";break;
             case "starting":title="実験開始を同期しています";guide="参加者のQuestへ開始を通知しています";break;
             case "survey":title="アンケートの回答完了を確認する";guide=m?.plan.trialOrder==2?"録音を停止し、作業後・実験終了後アンケートを案内してください。":"録音を停止し、作業後アンケートを案内してください。";break;
-            case "second":title="2回目の実験を準備する";guide="分類作業が終了しました。アンケートを案内してください。\nアンケート終了後、同じペアの2回目を準備してください";break;
+            case "second":title="2回目の実験を準備する";guide="休憩を案内してください。再開できることを確認し、同じペアの2回目を準備してください。";break;
             case "review":title="1回目の記録を確認してください";guide="2回目は終了・保存済みです。1回目の正常終了・保存記録がありません。詳細設定から不足する試行を準備してください";break;
-            case "pair":title="次のペアを準備する";guide="このペアの2試行が終了しました。アンケートを案内してください。\nアンケート終了を確認してから、次のペアを準備してください";break;
+            case "pair":title="次のペアを準備する";guide="最終確認済み。次のペアのID候補を表示します。";break;
             case "start":title="実験を開始する";guide=ExperimentLogger.SupportsAudioSync
-                ? "説明 → 録音開始 → 開始同期音 → 実験開始"
+                ? (Research ? "収録の確認と開始同期音の工程が完了しました。" : "説明 → 録音開始 → 開始同期音 → 実験開始")
                 : "参加者への説明が済んだら、スマートフォンで録音を開始してから実験を開始してください。";break;
             case "binding":title="参加者の端末を確認する";guide="参加者と使用端末の対応を確認してください。下の端末欄で選択・確認登録します";break;
+            case "paused":title="進行を中断しています";guide="続行の可否を判断してください。詳細設定から中断状態を解除するか、未完了試行を再準備できます。";break;
             case "waiting":title="参加者の準備を待っています";guide=lobby!=null?lobby.StartBlockReason:"接続を確認してください";break;
             default:title="セッションを準備する";guide=d.experimentType=="Test"?"実験方式・カードセット・参加人数を選択して準備してください":"次回のID候補と割り当てを研究計画と照合し、確認して準備してください";break;
         }
         resetButton.GetComponentInChildren<TMP_Text>().text=title;
         string validation=d.Validate(session.DraftExpectedParticipants,session.DraftMode,session.DraftCardSetId);
         resetButton.interactable=!IsConfirmationOpen && (action=="start" || action=="survey" || action=="binding" || action=="retry" && logger.IsOperational || action=="pair" && CompletedAndSaved || (action=="prepare"||action=="second") && CanReset && (action=="second"||validation==""));
+        int surveyStage = SurveyStage(action, TrialOrder);
+        var workflowText = WorkflowText(action, surveyStage);
+        bool workflowAction = workflowText.title != null;
+        if (workflowAction)
+        {
+            title = workflowText.title;
+            guide = workflowText.guide;
+            if (surveyStage >= 0 && surveySlot < ResearchCount)
+                title = ParticipantAt(surveySlot) + " の提出を確認した";
+            resetButton.GetComponentInChildren<TMP_Text>().text = title;
+            resetButton.interactable = !IsConfirmationOpen &&
+                (surveyStage < 0 || surveyChecks[surveyStage,surveySlot] == null) &&
+                (action != "audioStart" && action != "audioEnd" || logger.CanCaptureAudioSync(action == "audioEnd"));
+            if ((action == "audioStart" || action == "audioEnd") && !resetButton.interactable)
+                guide = logger.IsAudioSyncPlaying ? "同期音の再生・保存を待っています" :
+                    "同期音を取得できません。接続と実験者Macの状態を確認してください。例外は詳細設定から記録します。";
+        }
         if (logger != null && logger.IsAudioSyncPlaying) resetButton.interactable = false;
         confirmButton.interactable=ConfirmationValid;
         // Kept as a hidden API-compatible control; there is only one primary action.
-        startButton.interactable=lobby!=null && lobby.CanStart && !IsConfirmationOpen;
+        startButton.interactable=lobby!=null && lobby.CanStart && !IsConfirmationOpen && action == "start";
         startButton.gameObject.SetActive(false);
         abortButton.gameObject.SetActive(false);
         abortButton.interactable=false;
@@ -178,12 +199,12 @@ public sealed class SessionResetUI : MonoBehaviour
         connectionBadge.color = connected ? new Color32(125, 230, 187, 255) : new Color32(255, 183, 133, 255);
         bool settingPair = !logger.Data.PairLocked && action == "prepare";
         var shownPlan = settingPair ? d : m?.plan ?? d;
-        current.text = TypeName(shownPlan.experimentType) + "　" + shownPlan.allocationGroup + "\n" +
+        current.text = (settingPair ? "次回候補（未適用）　" : "適用中　") + TypeName(shownPlan.experimentType) + "　" + shownPlan.allocationGroup + "\n" +
             (string.IsNullOrEmpty(shownPlan.pairId) ? "ペア未設定" : "ペア " + shownPlan.pairId) +
             (string.IsNullOrEmpty(shownPlan.participant1Id) ? "" : "　" + shownPlan.participant1Id +
                 (string.IsNullOrEmpty(shownPlan.participant2Id) ? "" : " / " + shownPlan.participant2Id));
         RenderTrials(shownPlan, settingPair ? null : m);
-        phaseHeading.text = settingPair ? "ペア設定" : action == "survey" ? "アンケート待ち" : action == "retry" ? "保存エラー" : CurrentPhase;
+        phaseHeading.text = action == "paused" ? "進行中断" : workflowAction ? WorkflowHeading(action, surveyStage) : settingPair ? "ペア設定" : action == "survey" ? "アンケート待ち" : action == "retry" ? "保存エラー" : CurrentPhase;
         nextStep.text = action == "running" ? "次のステップ\n" +
             (agreement != null && agreement.IsAgreementPhase ? "全員の同意 → 結果保存" :
                 revealMonitor != null && revealMonitor.HasRevealed ? "共同分類の開始を待つ" : "全員の提出 → 同時公開") :
@@ -191,7 +212,7 @@ public sealed class SessionResetUI : MonoBehaviour
             "次のステップ\n" + title;
         recording.text = action == "start" ? "録音を開始してください" :
             action == "running" ? "録音を継続してください" : IsCompleted ? "録音を停止してください" : "";
-        bool showAudioSync = ExperimentLogger.SupportsAudioSync && logger != null && logger.IsPreparedInCurrentRun &&
+        bool showAudioSync = !Research && ExperimentLogger.SupportsAudioSync && logger != null && logger.IsPreparedInCurrentRun &&
             (IsCompleted || !lobby.HasStartRequestedOrStarted);
         audioSyncButton.gameObject.SetActive(showAudioSync);
         audioSyncButton.interactable = showAudioSync && !IsConfirmationOpen && logger.CanCaptureAudioSync(IsCompleted);
@@ -202,11 +223,15 @@ public sealed class SessionResetUI : MonoBehaviour
                 ? (logger.HasAudioSync(true) ? "録音を停止してください" : "終了同期音まで録音を継続")
                 : (logger.HasAudioSync(false) ? "録音を継続してください" : "録音開始後に開始同期音");
         }
-        resetButton.gameObject.SetActive(action == "prepare" || action == "binding" || action == "start" ||
+        resetButton.gameObject.SetActive(workflowAction || action == "prepare" || action == "binding" || action == "start" ||
             action == "retry" || action == "survey" || action == "second" || action == "pair");
         bool showSetup = settingPair || action == "binding";
         tierTable.SetActive(!showSetup || d.experimentType == "Test");
-        stepCard.SetActive(!showSetup);
+        stepCard.SetActive(!showSetup && !Research);
+        RenderSurvey(action);
+        omissionButton.gameObject.SetActive(!workflowSuspended);
+        omissionButton.interactable = CanRecordOmission(action);
+        resumeButton.gameObject.SetActive(workflowSuspended);
         if (Time.unscaledTime >= nextMonitorRefresh || !Application.isPlaying)
         {
             RenderMonitor(settingPair ? null : m, settingPair);
@@ -215,17 +240,33 @@ public sealed class SessionResetUI : MonoBehaviour
         status.text=showSetup && action=="prepare" && validation!="" ? validation :
             showAudioSync && IsCompleted && !logger.HasAudioSync(true) && (action == "survey" || action == "prepare")
                 ? "終了同期音を取得してから録音を停止してください" : guide;
-        reason.gameObject.SetActive(!showSetup);
+        reason.gameObject.SetActive(!showSetup && !workflowAction);
         reason.text=action=="prepare" && validation!=""?validation:message;
         draft.text="次回設定（"+(session.HasDraftChanges || logger!=null && logger.Data.HasDraftChanges?"未適用の候補":"現在と一致")+"） ／ "+TypeName(d.experimentType)+"　"+Mode(session.DraftMode)+"　セット "+session.DraftCardSetId+"　"+session.DraftExpectedParticipants+"人";
         data.text=logger==null?"ログ記録機能がありません":(settingPair && IsCompleted ? "前回結果 " : "結果 ")+(IsCompleted?"確定済み":"未確定")+"　／　ログ保存 "+logger.SaveStatus+"　／　未保存 "+logger.UnsavedCount+"件";
-        if (showAudioSync) data.text += "　／　" + logger.AudioSyncStatus(IsCompleted);
+        if (Research)
+        {
+            string required = logger.LastError != "" ? "保存失敗" : !IsCompleted ? "結果確定前" :
+                CompletedAndSaved ? "保存済み" : "保存待ち";
+            data.text = "必須ログ " + required + "　／　未保存 " + logger.UnsavedCount + "件" +
+                "　／　開始音 " + MarkerLabel(false) + "　終了音 " + MarkerLabel(true);
+        }
+        else if (showAudioSync) data.text += "　／　" + logger.AudioSyncStatus(IsCompleted);
         string problem=logger==null?"ログ記録機能がありません":!logger.IsOperational?"ログ記録機能が無効です":logger.LastError!=""?"保存に失敗しています。保存先を確認して再試行してください（詳細設定にエラー内容）":logger.IndexWarning!=""?"セッション一覧の更新失敗：ログ管理から再構築してください":"";
         if(lobby!=null && !lobby.IsConnected)problem="接続が切れています。参加者のQuestと実験者PCの接続を確認してください。\n"+problem;
         else if(lobby!=null && lobby.IsExperimentStarted && lobby.ConnectedParticipants!=session.AppliedExpectedParticipants)problem="参加者の接続台数が変わりました。接続と本人・端末の対応を確認してください。\n"+problem;
         else if(session.LastFailure!="")problem="準備・同期に問題があります。詳細設定を確認してください。\n"+problem;
         else if(lobby!=null && lobby.IsExperimentStarted && logger!=null && m!=null && m.plan.experimentType!="Test" && logger.Data.StartBlockReason.Contains("対応"))problem="参加者と端末の対応が不明です。実験を中断し、再確認してください。\n"+problem;
-        warning.text=problem;
+        if (Research && (recordingStartOmission != null || recordingStopOmission != null))
+            problem += "　収録例外あり（開始 " + (recordingStartOmission ?? "—") + "／停止 " + (recordingStopOmission ?? "—") + "）";
+        if (Research && (logger.CardObservationInterrupted || (lobby.IsExperimentStarted && !logger.IsPreparedInCurrentRun)))
+            problem += "　カード操作ログの観測中断。配置表示は操作ログの完全性を保証しません。";
+        if (Research && (action == "audioStart" || action == "audioEnd") && !logger.IsAudioSyncPlaying)
+        {
+            string state = logger.AudioSyncStatus(action == "audioEnd");
+            if (state != "同期マーカー未取得") problem += "　" + state;
+        }
+        warning.text=problem.Replace("\n", "　").Trim();
         draft.gameObject.SetActive(settingPair || action == "second");
         foreach(string type in new[]{"Test","Pilot","Main"})
         {var b=controls.transform.Find(type).GetComponent<UnityEngine.UI.Button>();b.gameObject.SetActive(settingPair);b.interactable=settingPair && !session.IsResettingSession && !IsConfirmationOpen;b.GetComponent<RoundedPanelGraphic>().color=d.experimentType==type?ExperimenterUIColors.Accent:ExperimenterUIColors.Control;}
@@ -307,8 +348,8 @@ public sealed class SessionResetUI : MonoBehaviour
             string consent = !synced ? "同意 未同期" : agreement != null && agreement.IsAgreementPhase
                 ? agreement.IsParticipantReady(client) ? "同意済み" : "同意待ち" : "同意対象外";
             participantLabels[i].text = (string.IsNullOrEmpty(id) ? $"参加者 {i+1}" : id) +
-                (client > 0 ? "　接続中" : connected ? "　端末未確認／切断中" : "　未接続");
-            participantDetails[i].text = (client > 0 ? $"端末番号 {client}" : "端末番号 未確認") + "　" + bound + "\n" +
+                (client > 0 ? "　接続中" : connected ? "　端末未照合／切断中" : "　未接続");
+            participantDetails[i].text = (client > 0 ? $"端末番号 {client}" : "端末番号 未確認") + "　" + bound + "　" + (synced ? "ACK済み" : "ACK未確認") + "\n" +
                 (proposed ? (didSubmit ? "提出済み" : synced ? "提出待ち" : "提出 未同期") + "　" : "") + consent;
         }
 
@@ -326,7 +367,8 @@ public sealed class SessionResetUI : MonoBehaviour
                     SessionVariableTransport.Decode(session, network.GetGlobalVariable("normalPlacement_" + key));
                 int row = Array.IndexOf(TierKeys, tier);
                 var face = placementMonitor.GetCard(key)?.GetComponent<PilotCardFace>();
-                lists[row < 0 ? 6 : row].Add(face?.EventName?.text ?? key);
+                string name = face?.EventName?.text;
+                lists[row < 0 ? 6 : row].Add(string.IsNullOrEmpty(name) ? key : key + " " + name);
             }
         tierCount.text = !shared ? "共同分類の同期を待っています" : $"分類済み　{lists.Take(5).Sum(list => list.Count)} / {total}枚";
         float y = -66;
@@ -368,7 +410,7 @@ public sealed class SessionResetUI : MonoBehaviour
     private void RetrySave() { if (IsAdmin && logger != null) { message = logger.RetrySave() ? "保存の再試行が完了しました" : "保存できませんでした。詳細を確認してください"; Refresh(); } }
     private void OpenFolder() { if (!IsAdmin || logger == null) return; try { if (System.IO.Directory.Exists(logger.OutputDirectory)) Application.OpenURL(new Uri(logger.OutputDirectory + System.IO.Path.DirectorySeparatorChar).AbsoluteUri); else message = "保存先は最初の保存成功時に作成されます"; } catch { message = "保存先を開けません。パスをコピーして確認してください"; } }
     private void OnDisable() { IsConfirmationOpen = false; if (canvasRoot != null) canvasRoot.SetActive(false); }
-    private void OnDestroy() { if (canvasRoot != null) { if (Application.isPlaying) Destroy(canvasRoot); else DestroyImmediate(canvasRoot); } }
+    private void OnDestroy() { ClearQr(); if (canvasRoot != null) { if (Application.isPlaying) Destroy(canvasRoot); else DestroyImmediate(canvasRoot); } }
     private RectTransform Rect(string name, Transform parent, Vector2 anchor, Vector2 position, Vector2 size)
     { var rect = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>(); rect.SetParent(parent, false); rect.anchorMin = rect.anchorMax = rect.pivot = anchor; rect.anchoredPosition = position; rect.sizeDelta = size; return rect; }
     private void Panel(string name, Transform parent, Vector2 position, Vector2 size, Color color)
@@ -405,6 +447,7 @@ public sealed class SessionResetUI : MonoBehaviour
         connectionBadge = Text("Connection", frame, new Vector2(1010,-30), new Vector2(330,52), "", 27);
         var toggle = Button("Collapse",canvasRoot.transform,new Vector2(0,0),new Vector2(174,48),"進行を折り畳む",()=>collapsed=!collapsed);
         var detailsButton = Button("Details",canvasRoot.transform,Vector2.zero,new Vector2(306,48),"詳細設定・ログ管理",()=>showDetails=!showDetails);
+        toggle.gameObject.SetActive(false);
         foreach (var button in new[] { toggle, detailsButton })
         {
             var rect = (RectTransform)button.transform;
@@ -431,7 +474,7 @@ public sealed class SessionResetUI : MonoBehaviour
         status=Text("Preparation",controls.transform,new Vector2(24,-147),new Vector2(642,103),"",25);
         resetButton=Button("Prepare",controls.transform,new Vector2(24,-254),new Vector2(640,72),"セッションを準備する",PerformNextAction,true);
         resetButton.GetComponentInChildren<TMP_Text>().fontSize=28;
-        startButton=Button("Start",controls.transform,Vector2.zero,Vector2.one,"",()=>lobby.StartExperiment());startButton.gameObject.SetActive(false);
+        startButton=Button("Start",controls.transform,Vector2.zero,Vector2.one,"",()=>{ if (!Research || NextAction == "start") lobby.StartExperiment(); });startButton.gameObject.SetActive(false);
         abortButton=Button("Abort",controls.transform,Vector2.zero,Vector2.one,"",RequestConfirmation);
         stepCard = DashboardCard("NextStep",controls.transform,new Vector2(0,-362),new Vector2(688,203)).gameObject;
         nextStep = Text("Step",stepCard.transform,new Vector2(24,-20),new Vector2(640,103),"",28);
@@ -466,6 +509,10 @@ public sealed class SessionResetUI : MonoBehaviour
         warning=Text("ImportantWarning",canvasRoot.transform,new Vector2(-904,-487),new Vector2(1510,40),"",19);
         foreach (var label in new[] { data, warning }) label.rectTransform.anchorMin=label.rectTransform.anchorMax=new Vector2(.5f,.5f);
         warning.color=new Color(1,.72f,.45f);
+        warning.enableAutoSizing = true;
+        warning.fontSizeMin = 15;
+        warning.fontSizeMax = 19;
+        warning.overflowMode = TextOverflowModes.Ellipsis;
         audioSyncButton = Button("AudioSync",canvasRoot.transform,new Vector2(654,-459),new Vector2(250,51),"開始同期音",() =>
         {
             if (IsAdmin && !IsConfirmationOpen) logger?.CaptureAudioSync(IsCompleted);
@@ -521,6 +568,7 @@ public sealed class SessionResetUI : MonoBehaviour
         prompt=Text("Prompt",dialog.transform,new Vector2(360,-260),new Vector2(1200,360),"",28);
         confirmButton=Button("Confirm",dialog.transform,new Vector2(360,-680),new Vector2(560,64),"ID・条件を確認して準備する",ConfirmReset,true);
         Button("Cancel",dialog.transform,new Vector2(1000,-680),new Vector2(560,64),"取消",CancelReset);dialog.SetActive(false);
+        BuildWorkflow();
     }
     private RectTransform DashboardCard(string name, Transform parent, Vector2 pos, Vector2 size)
     {
@@ -560,10 +608,11 @@ public sealed class SessionResetUI : MonoBehaviour
                 tile.GetComponent<RoundedPanelGraphic>().color=new Color32(53,85,99,255);
                 var name=Text("CardName",tile,new Vector2(8,-2),new Vector2(226,36),"",21);
                 name.alignment=TextAlignmentOptions.Center;
-                name.textWrappingMode=TextWrappingModes.NoWrap;
+                name.textWrappingMode=TextWrappingModes.Normal;
+                name.overflowMode=TextOverflowModes.Ellipsis;
                 name.enableAutoSizing=true;
-                name.fontSizeMin=16;
-                name.fontSizeMax=21;
+                name.fontSizeMin=14;
+                name.fontSizeMax=19;
                 tierCards[row,chip]=name;
             }
         }

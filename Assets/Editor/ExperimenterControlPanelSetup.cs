@@ -15,10 +15,11 @@ public static class ExperimenterControlPanelSetup
     {
         const string path = "Assets/Resources/ExperimenterJapanese SDF.asset";
         Directory.CreateDirectory("Assets/Resources"); AssetDatabase.Refresh();
-        string[] sources = { "SessionResetUI", "ExperimentSessionManager", "ExperimentLobbyController", "ExperimentLogger", "ExperimentDataManagementUI", "ExperimentDataPlan", "ExperimentDataManagement" };
+        string[] sources = { "SessionResetUI", "SessionResetUI.Workflow", "ExperimentSurveyForms", "ExperimentSessionManager", "ExperimentLobbyController", "ExperimentLogger", "ExperimentDataManagementUI", "ExperimentDataPlan", "ExperimentDataManagement" };
         string glyphs = string.Concat(sources.Select(n => File.ReadAllText("Assets/Scripts/" + n + ".cs")));
         const string cardManifest = "coplace_pilot_kit/metadata/card_manifest.csv";
         if (File.Exists(cardManifest)) glyphs += File.ReadAllText(cardManifest);
+        glyphs += "体調不良機器故障通信障害本人辞退その他";
         glyphs += string.Concat(Enumerable.Range(32,95).Select(x => (char)x));
         glyphs = new string(glyphs.Where(c => !char.IsControl(c)).Distinct().OrderBy(c => c).ToArray());
         var font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(path);

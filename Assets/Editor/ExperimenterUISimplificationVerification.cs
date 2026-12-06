@@ -85,7 +85,7 @@ public static class ExperimenterUISimplificationVerification
                         tag+" dropdown matches Quest Lobby numbers for both participants");
                     Check(dropdown.template.GetComponent<UnityEngine.UI.ScrollRect>().content!=null&&dropdown.template.GetComponentInChildren<UnityEngine.UI.Toggle>(true)!=null,tag+" device dropdown has a scroll viewport and selectable items");
                 }
-                ConfirmDevices();Check(host.lobby.CanStart&&ui.NextAction=="start",tag+" explicit UI confirmation enables central Start");
+                ConfirmDevices();Check(host.lobby.CanStart&&ui.NextAction=="consent",tag+" explicit UI confirmation leads to consent before Start");
                 if(type=="Main"&&count==2)
                 {
                     host.net.OnAvatarDisconnected.Invoke(1);
@@ -97,8 +97,81 @@ public static class ExperimenterUISimplificationVerification
                     map[1]="replacement-headset";service.ObserveConnections();ui.Refresh();Check(!host.lobby.CanStart&&ui.NextAction=="binding",tag+" device replacement invalidates binding");
                     map[1]="headset-1";service.ObserveConnections();Check(!host.lobby.CanStart,tag+" restoring a device key does not silently restore confirmation");ConfirmDevices();
                 }
+                void Capture(string name, int width=1440, int height=900)
+                {
+                    if (type == "Main" && count == 2)
+                        ExperimenterControlPanelVerification.Capture(host, "final-" + name, width, height);
+                }
+                void Act(string expected)
+                {
+                    Check(ui.NextAction == expected, tag + " workflow " + expected);
+                    ui.PerformNextAction();
+                    ui.Refresh();
+                }
+                void Marker(bool end)
+                {
+                    ParticipantVerificationSession.Set(logger, end ? "audioEnd" : "audioStart", new ExperimentCsvLogStore.Observation {
+                        SessionId = host.session.CurrentSessionId, Epoch = host.session.SessionEpoch
+                    });
+                    ui.Refresh();
+                }
+                void Survey(string action)
+                {
+                    for (int slot = 0; slot < count; slot++)
+                    {
+                        Button("Management/Survey/Person" + slot).onClick.Invoke();
+                        Act(action);
+                    }
+                }
+                void Omit(int outcome)
+                {
+                    Button("Details").onClick.Invoke(); ui.Refresh();
+                    Button("Advanced/RecordOmission").onClick.Invoke();
+                    var dialog = canvas.transform.Find("Omission");
+                    Check(dialog.gameObject.activeSelf, tag + " omission requires explicit confirmation");
+                    Button("Omission/Outcome"+outcome).onClick.Invoke();
+                    Check(dialog.gameObject.activeSelf, tag + " missing reason blocks exception");
+                    dialog.Find("Reason").GetComponent<TMP_InputField>().text = "Fixture";
+                    Button("Omission/Outcome"+outcome).onClick.Invoke();
+                    Check(!dialog.gameObject.activeSelf && File.Exists(Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId),
+                        "workflow_exceptions.csv")), tag + " exception saved separately");
+                }
+                var form = new ExperimentSurveyForms.Form {
+                    url = "https://docs.google.com/forms/d/e/FICTIONAL/viewform", participantEntry = "entry.1",
+                    districtEntry = "entry.2", trialEntry = "entry.3", pilotValue = "Pilot", mainValue = "本実験",
+                    firstValue = "1回目", secondValue = "2回目"
+                };
+                ParticipantVerificationSession.Set(ui, "surveyForms", new ExperimentSurveyForms {
+                    before=form, afterFirst=form, afterSecond=form, exit=form
+                });
+                Act("consent"); Capture("before-survey",1280,800);
+                host.lobby.StartFromUI();
+                Check(!host.lobby.HasStartRequestedOrStarted,tag+" legacy UI cannot bypass the survey and recording gate");
+                string beforeUrl = (string)typeof(SessionResetUI).GetField("surveyUrl", Flags).GetValue(ui);
+                Check(beforeUrl.Contains("entry.1=P001") && !beforeUrl.Contains("entry.3=") &&
+                    basic.Find("Survey/QR").GetComponent<UnityEngine.UI.RawImage>().texture != null,
+                    tag+" pre-survey QR has correct participant and no trial field");
+                Button("Management/Survey/CopyUrl").onClick.Invoke();
+                Check(GUIUtility.systemCopyBuffer == beforeUrl,tag+" QR and copy use the same URL");
+                Act("preSurvey");
+                if (count == 2)
+                {
+                    ui.PerformNextAction();
+                    Check(ui.NextAction == "preSurvey", tag+" repeated confirm does not confirm the other participant");
+                    Button("Management/Survey/Person1").onClick.Invoke();
+                    Act("preSurvey");
+                }
+                Act("practice"); Capture("recording");
+                if (type == "Pilot" && count == 2) Omit(0); else Act("recordStart");
+                Check(ui.NextAction=="audioStart",tag+" recording confirmation does not bypass audio");
+                if (type == "Pilot" && count == 2)
+                {
+                    Omit(0);
+                    Check(!logger.HasAudioSync(false) && ui.NextAction == "start",tag+" audio omission does not create a marker");
+                }
+                else Marker(false);
                 string first=host.session.CurrentSessionId;
-                ui.PerformNextAction();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);ui.Refresh();Check(ui.NextAction=="running",tag+" manual primary Start guides classification");
+                Act("start");foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);ui.Refresh();Check(ui.NextAction=="running",tag+" manual primary Start guides classification");
                 void Complete(bool independent)
                 {
                     ui.Refresh();
@@ -117,7 +190,7 @@ public static class ExperimenterUISimplificationVerification
                     var tierC=canvas.transform.Find("Monitoring/TierTable/TierRow2");
                     var tiles=tierC.GetComponentsInChildren<TMP_Text>().Where(text=>text.name=="CardName").ToArray();
                     Check(reading.text.Contains("共同分類中") && tiles.Length==8 &&
-                        tiles.Select(text=>text.text).Contains(people[0].placements.GetCard(people[0].placements.CardIds.First()).GetComponent<PilotCardFace>().EventName.text) &&
+                        tiles.Any(text=>text.text.EndsWith(people[0].placements.GetCard(people[0].placements.CardIds.First()).GetComponent<PilotCardFace>().EventName.text)) &&
                         ((RectTransform)tiles[0].transform.parent).anchoredPosition.y != ((RectTransform)tiles[4].transform.parent).anchoredPosition.y,
                         tag+" tier monitor shows eight synchronized cards in two rows");
                     if(type=="Main"&&count==2)
@@ -125,7 +198,7 @@ public static class ExperimenterUISimplificationVerification
                             independent?1920:1280,independent?1080:800);
                     foreach(var person in people)person.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(group,6);ui.Refresh();
                 }
-                Complete(false);Check(ui.NextAction=="survey"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
+                Complete(false);Capture("end-marker");Check(ui.NextAction=="audioEnd"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
                 var oldBytes=Directory.GetFiles(logger.SessionDirectory(first),"*.csv").ToDictionary(p=>p,File.ReadAllBytes);
                 // A save failure must block all continuation, even after a completed result.
                 var original=typeof(ExperimentLogger).GetField("store",Flags).GetValue(logger);string bad=Path.GetFullPath(folder+"/bad-"+Guid.NewGuid().ToString("N"));File.WriteAllText(bad,"blocks directory");ParticipantVerificationSession.Set(logger,"store",new ExperimentCsvLogStore(bad));logger.RecordEvent("UI_SAVE_FAILURE",Guid.NewGuid().ToString("N"));ui.Refresh();
@@ -136,17 +209,39 @@ public static class ExperimenterUISimplificationVerification
                 Button("Details").onClick.Invoke();ui.Refresh();Button("Advanced/CloseDetails").onClick.Invoke();ui.Refresh();
                 Check(!service.SuggestNewPair(type) && service.Draft.Signature==lockedPlan && !host.session.StartNewSession(),
                     tag+" saved first trial cannot be repeated and details preserve pair IDs");
-                ui.PerformNextAction();Check(ui.NextAction=="second",tag+" manual questionnaire acknowledgement unlocks second trial");
+                Marker(true); Act("recordStop");
+                string firstUrl = (string)typeof(SessionResetUI).GetField("surveyUrl",Flags).GetValue(ui);
+                Check(Uri.UnescapeDataString(firstUrl).Contains("entry.3=1回目"),tag+" first post-survey includes trial order");
+                Capture("after-first"); Survey("survey"); Act("surveyDone");
+                Check(ui.NextAction=="second",tag+" manual questionnaire acknowledgement unlocks second trial");
                 ui.PerformNextAction();Check(ui.IsConfirmationOpen&&service.Draft.trialOrder==2&&service.Draft.participant1Id=="P001"&&host.session.CurrentSessionId==first,tag+" second action inherits Draft and asks before Reset");
                 ui.ConfirmReset();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,16);ui.Refresh();
                 Check(service.Applied.plan.trialOrder==2&&host.session.SessionMode==ExperimentManager.ExperimentMode.Proposed&&host.session.CurrentCardSetId=="B"&&ui.NextAction=="binding"&&!host.lobby.CanStart,tag+" second trial resets and requires fresh device confirmation");
-                ConfirmDevices();ui.PerformNextAction();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);Complete(true);
-                Check(ui.NextAction=="survey"&&logger.AreRequiredAnswersSaved,tag+" two saved trials offer next pair with questionnaire guide");
+                ConfirmDevices();Act("recordStart");Check(ui.NextAction=="audioStart",tag+" second session requires a fresh start marker");Marker(false);Act("start");foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);Complete(true);
+                Check(ui.NextAction=="audioEnd"&&logger.AreRequiredAnswersSaved,tag+" two saved trials offer next pair with questionnaire guide");
                 Check(oldBytes.All(p=>File.ReadAllBytes(p.Key).SequenceEqual(p.Value)),tag+" first-trial CSVs unchanged after second trial");
                 if(type=="Main"&&count==2){ExperimenterControlPanelVerification.Capture(host,"dashboard-05-survey",1440,900);ExperimenterControlPanelVerification.Capture(host,"simplified-pair-complete");ExperimenterControlPanelVerification.Capture(host,"simplified-main-1280x800",1280,800);}
                 string second=host.session.CurrentSessionId;
                 Check(!service.ClosePair() && !service.SuggestNewPair(type),tag+" pair stays locked until final questionnaire confirmation");
-                ui.PerformNextAction();Check(ui.NextAction=="pair",tag+" final questionnaire acknowledgement enables pair closure");
+                Marker(true); Act("recordStop"); Capture("after-second");
+                Survey("survey"); Capture("exit-survey",1920,1080);
+                bool declined = type == "Pilot" && count == 2;
+                if (declined) { Omit(1); Button("Management/Survey/Person1").onClick.Invoke(); Act("exitSurvey"); }
+                else Survey("exitSurvey");
+                Act("surveyDone");
+                Capture("summary",1920,1080);
+                if (type == "Main" && count == 1)
+                {
+                    // Lose only the UI-held acknowledgements, as when rebuilding the controller.
+                    var memory = (string[,])typeof(SessionResetUI).GetField("surveyChecks", Flags).GetValue(ui);
+                    memory[0,0] = memory[1,0] = null;
+                    ui.Refresh();
+                    Check(ui.NextAction == "reviewPre" && !basic.Find("Survey/QR").GetComponent<UnityEngine.UI.RawImage>().enabled,
+                        tag+" lost manual state requests verification without displaying a resubmission QR");
+                    Act("reviewPre"); Act("reviewFirst");
+                }
+                Check(basic.Find("Survey/SurveySummary").GetComponent<TMP_Text>().text.Contains("回答確認 " + (4*count-(declined?1:0)) + "/" + (4*count)), tag+" summary counts all independent slots");
+                Act("summary"); Check(ui.NextAction=="pair",tag+" final questionnaire acknowledgement enables pair closure");
                 ui.PerformNextAction();ui.Refresh();
                 Check(service.Draft.pairId=="002"&&service.Draft.participant1Id=="P00"+(count==2?"3":"2")&&service.Draft.trialOrder==1&&host.session.CurrentSessionId==second&&ui.NextAction=="prepare",tag+" next pair is a proposal only; no automatic Reset or Start");
                 if(type=="Main"&&count==2)
