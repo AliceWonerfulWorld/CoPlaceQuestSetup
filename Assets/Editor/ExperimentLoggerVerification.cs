@@ -122,6 +122,56 @@ public static class ExperimentLoggerVerification
                     cardRows[2][10] == "2" && cardRows[2][13] == "B" && cardRows[3][9] == "" &&
                     cardRows[3][12] == cardRows[3][13] && cardRows[3][15] == "4.000000",
                     mode + " stores identities, tier transitions, same-tier and shared monotonic time");
+
+                var audio = new ExperimentCsvLogStore(Path.Combine(root, "audio"), "audio-run");
+                audio.Record(CardEvent("SESSION_CREATED", 0));
+                audio.Record(CardEvent("SESSION_RESET_COMPLETED", 1));
+                var startMarker = CardEvent("AUDIO_SYNC_START", 2);
+                var endMarker = CardEvent("AUDIO_SYNC_END", 9);
+                startMarker.AudioSync = endMarker.AudioSync = new ExperimentCsvLogStore.AudioSyncTiming {
+                    SampledDspSeconds = 15, ScheduledDspSeconds = 15.25
+                };
+                bool Rejected(ExperimentCsvLogStore target, ExperimentCsvLogStore.Observation marker)
+                {
+                    try { target.Record(marker); }
+                    catch (InvalidDataException) { return true; }
+                    return false;
+                }
+                Check(Rejected(audio, endMarker), mode + " end marker requires a saved confirmation");
+                var phasePath = Path.Combine(audio.GetSessionDirectory(startMarker.SessionId), "phase_events.csv");
+                var beforeStart = File.ReadAllBytes(phasePath);
+                Check(audio.Record(startMarker) && !audio.Record(startMarker) && beforeStart.SequenceEqual(File.ReadAllBytes(phasePath)),
+                    mode + " start marker deduplicates without modifying phase events");
+                var audioTrialStart = CardEvent("EXPERIMENT_STARTED", 3);
+                audioTrialStart.Condition = mode;
+                audio.Record(audioTrialStart);
+                audio.Record(CardEvent("BOARD_CONFIRMED", 8));
+                endMarker.Epoch++;
+                Check(Rejected(audio, endMarker), mode + " refuses a marker from another epoch");
+                endMarker.Epoch--;
+                Check(Rejected(new ExperimentCsvLogStore(audio.RootDirectory, "restart"), endMarker),
+                    mode + " refuses to estimate onset after an observer restart");
+                var audioPath = Path.Combine(audio.GetSessionDirectory(endMarker.SessionId), "audio_sync.csv");
+                var savedStart = File.ReadAllBytes(audioPath);
+                Directory.CreateDirectory(audioPath + ".tmp");
+                try
+                {
+                    bool failed = false;
+                    try { audio.Record(endMarker); }
+                    catch (IOException) { failed = true; }
+                    catch (UnauthorizedAccessException) { failed = true; }
+                    Check(failed && savedStart.SequenceEqual(File.ReadAllBytes(audioPath)), mode + " failed end save preserves start");
+                }
+                finally { Directory.Delete(audioPath + ".tmp"); }
+                var beforeEnd = File.ReadAllBytes(phasePath);
+                Check(audio.Record(endMarker) && !audio.Record(endMarker) && beforeEnd.SequenceEqual(File.ReadAllBytes(phasePath)),
+                    mode + " end marker retries once without modifying phase events");
+                var audioRows = ExperimentCsvLogStore.ReadCsv(audioPath).Skip(1).ToArray();
+                Check(audioRows.Length == 2 && audioRows.All(r => r[1] == startMarker.SessionId && r[2] == "1" && r[5] == "audio-run" &&
+                    r[9] == "15.250000" && r[12] == "dsp_window_elapsed") &&
+                    audioRows[0][11] == "2.250000" && audioRows[1][11] == "9.250000" &&
+                    audioRows[1][10] == firstUtc.AddSeconds(9.25).ToString("o"),
+                    mode + " markers share session/epoch/run and convert DSP lead to UTC and elapsed");
             }
 
             string integration = Path.Combine(root, "integration");

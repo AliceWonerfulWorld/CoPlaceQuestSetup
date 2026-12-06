@@ -365,6 +365,7 @@ public class ExperimentSessionManager : MonoBehaviour
         if (normalPlacementSync == null || finalAgreement == null || candidateSync == null || experimentManager == null) { Fail("Session component references are missing"); return false; }
         if (!normalPlacementSync.HasUnclassifiedZone) { Fail("Unclassified TierZone is missing"); return false; }
         var logger = experimentManager.GetComponent<ExperimentLogger>();
+        if (logger != null && logger.IsAudioSyncPlaying) { Fail("同期音の再生と保存を待っています"); return false; }
         if (logger == null || !logger.TryFlushBeforeReset()) { Fail("CSV save failed; Reset blocked: " + (logger != null ? logger.LastError : "ExperimentLogger is missing")); return false; }
         string metadataError=logger.Data.ValidatePreparation();
         if(metadataError!=""){Fail(metadataError);return false;}

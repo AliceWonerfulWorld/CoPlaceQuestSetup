@@ -22,8 +22,18 @@ public sealed class ExperimentCsvLogStore
         public string SnapshotId;
         public bool InitializeCardLog;
         public CardOperation CardOperation;
+        public AudioSyncTiming AudioSync;
         public ExperimentDataStore.Metadata Metadata;
     }
+    public sealed class AudioSyncTiming
+    {
+        public double SampledDspSeconds, ScheduledDspSeconds;
+    }
+    private static readonly string[] AudioSyncColumns = {
+        "schema_version", "session_id", "session_epoch", "event_type", "marker_id", "observer_run_id",
+        "observed_time_utc", "session_elapsed_seconds", "sampled_dsp_seconds", "scheduled_dsp_seconds",
+        "estimated_onset_utc", "estimated_onset_elapsed_seconds", "playback_status"
+    };
     public sealed class CardOperation { public int Client; public string Card, FromTier, ToTier; }
     private static readonly string[] CardColumns = {
         "schema_version", "session_id", "session_epoch", "condition", "card_set_id", "phase",
@@ -155,6 +165,7 @@ public sealed class ExperimentCsvLogStore
     public bool Record(Observation entry)
     {
         Validate(entry);
+        if (entry.AudioSync != null) return SaveAudioSync(entry);
         var data = new ExperimentDataStore(root);
         if(entry.Metadata!=null)
         {
@@ -245,6 +256,44 @@ public sealed class ExperimentCsvLogStore
             data.Save(m);data.RebuildIndex();IndexError=data.IndexError;
         }
         return !duplicate;
+    }
+
+    private bool SaveAudioSync(Observation entry)
+    {
+        string phase;
+        if (entry.EventType == "AUDIO_SYNC_START") phase = "SESSION_RESET_COMPLETED";
+        else if (entry.EventType == "AUDIO_SYNC_END") phase = "BOARD_CONFIRMED";
+        else throw new InvalidDataException("Unknown audio sync event");
+        var timing = entry.AudioSync;
+        double lead = timing.ScheduledDspSeconds - timing.SampledDspSeconds;
+        if (!HasMonotonicOrigin(entry.SessionId) || entry.Epoch <= 0 || !(lead > 0 && lead <= 1))
+            throw new InvalidDataException("Invalid audio sync timing");
+        string folder = GetSessionDirectory(entry.SessionId);
+        string epoch = entry.Epoch.ToString(CultureInfo.InvariantCulture);
+        var events = ReadCsv(Path.Combine(folder, "phase_events.csv"));
+        if (!events[0].SequenceEqual(EventColumns) || !events.Skip(1).Any(r =>
+            r.Length == EventColumns.Length && r[1] == entry.SessionId && r[3] == phase && r[8] == epoch && r[10] == runId))
+            throw new InvalidDataException("Audio sync requires a matching saved phase in the current observation run");
+
+        string path = Path.Combine(folder, "audio_sync.csv");
+        var rows = File.Exists(path) ? ReadCsv(path) : new List<string[]> { AudioSyncColumns };
+        if (rows.Count == 0 || !rows[0].SequenceEqual(AudioSyncColumns) || rows.Skip(1).Any(r =>
+            r.Length != AudioSyncColumns.Length || r[1] != entry.SessionId || r[2] != epoch || r[5] != runId))
+            throw new InvalidDataException("Invalid audio sync log: " + path);
+
+        string Seconds(double value) => value.ToString("F6", CultureInfo.InvariantCulture);
+        double elapsed = entry.MonotonicSeconds - origins[entry.SessionId].Value;
+        var row = new[] { "1", entry.SessionId, epoch, entry.EventType, entry.EventId, runId,
+            entry.ObservedAtUtc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture), Seconds(elapsed),
+            Seconds(timing.SampledDspSeconds), Seconds(timing.ScheduledDspSeconds),
+            entry.ObservedAtUtc.AddSeconds(lead).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+            Seconds(elapsed + lead), "dsp_window_elapsed" };
+        var existing = rows.Skip(1).Where(r => r[3] == entry.EventType || r[4] == entry.EventId).ToArray();
+        if (existing.Length == 1 && existing[0].SequenceEqual(row)) return false;
+        if (existing.Length != 0) throw new InvalidDataException("Conflicting audio sync marker: " + entry.EventId);
+        rows.Add(row);
+        WriteAtomic(path, rows);
+        return true;
     }
 
     private static void Validate(Observation e)

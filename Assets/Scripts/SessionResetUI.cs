@@ -30,7 +30,7 @@ public sealed class SessionResetUI : MonoBehaviour
     private bool CompletedAndSaved => IsCompleted && logger != null && logger.IsOperational && !logger.IsSaving && logger.UnsavedCount == 0 && string.IsNullOrEmpty(logger.LastError) && logger.AreRequiredAnswersSaved;
     public string PreparationActionLabel => IsCompleted ? (SaveFailed ? "保存を再試行する" : CompletedAndSaved ? "次のセッションを準備する" : "実験データを保存しています") : lobby != null && lobby.IsExperimentStarted ? "実験を中断する" : "新規セッションを準備する";
     private GameObject canvasRoot, controls, dialog;
-    private UnityEngine.UI.Button resetButton, confirmButton, startButton;
+    private UnityEngine.UI.Button resetButton, confirmButton, startButton, audioSyncButton;
     private TMP_Text status, prompt, current, data, draft, reason, details;
     private string displayedSession, lastRequestedSession, confirmationSession, confirmationConnections, confirmationDraft, message = "";
     private long confirmationEpoch;
@@ -42,7 +42,7 @@ public sealed class SessionResetUI : MonoBehaviour
     public bool IsConfirmationOpen { get; private set; }
     public string StatusMessage => message;
     private bool IsAdmin => !Application.isMobilePlatform && registry != null && registry.IsLocalExperimenter;
-    public bool CanReset => IsAdmin && registry.Network != null && registry.Network.IsReady && session != null && !session.IsResettingSession && (!IsCompleted || CompletedAndSaved) && logger != null && logger.IsOperational && logger.LastError == "" && logger.UnsavedCount == 0;
+    public bool CanReset => IsAdmin && registry.Network != null && registry.Network.IsReady && session != null && !session.IsResettingSession && (!IsCompleted || CompletedAndSaved) && logger != null && logger.IsOperational && !logger.IsAudioSyncPlaying && logger.LastError == "" && logger.UnsavedCount == 0;
     private string Connections => registry.Network == null || !registry.Network.IsReady ? "" : string.Join(",", registry.Network.GetAliveClients(includeStealthClients: true).OrderBy(x => x).Select(x => x + ":" + registry.Network.GetClientVariable(ExperimentParticipantRegistry.RoleVariable, x)));
     private string DraftKey => session.DraftMode + ":" + session.DraftCardSetId + ":" + session.DraftExpectedParticipants + ":" + logger?.Data.DraftSignature;
     public void Configure(ExperimentSessionManager manager, ExperimentParticipantRegistry roles)
@@ -99,7 +99,7 @@ public sealed class SessionResetUI : MonoBehaviour
     }
     public void PerformNextAction()
     {
-        if(!IsAdmin || IsConfirmationOpen)return;
+        if(!IsAdmin || IsConfirmationOpen || (logger != null && logger.IsAudioSyncPlaying))return;
         switch(NextAction)
         {
             case "retry": RetrySave();break;
@@ -121,6 +121,7 @@ public sealed class SessionResetUI : MonoBehaviour
             if(resetButton!=null)resetButton.interactable=false;
             if(startButton!=null)startButton.interactable=false;
             if(abortButton!=null)abortButton.interactable=false;
+            if(audioSyncButton!=null)audioSyncButton.interactable=false;
             IsConfirmationOpen=false;if(dialog!=null)dialog.SetActive(false);
         }
     }
@@ -152,7 +153,9 @@ public sealed class SessionResetUI : MonoBehaviour
             case "second":title="2回目の実験を準備する";guide="分類作業が終了しました。アンケートを案内してください。\nアンケート終了後、同じペアの2回目を準備してください";break;
             case "review":title="1回目の記録を確認してください";guide="2回目は終了・保存済みです。1回目の正常終了・保存記録がありません。詳細設定から不足する試行を準備してください";break;
             case "pair":title="次のペアを準備する";guide="このペアの2試行が終了しました。アンケートを案内してください。\nアンケート終了を確認してから、次のペアを準備してください";break;
-            case "start":title="実験を開始する";guide="参加者への説明が済んだら、スマートフォンで録音を開始してから実験を開始してください。";break;
+            case "start":title="実験を開始する";guide=ExperimentLogger.SupportsAudioSync
+                ? "説明 → 録音開始 → 開始同期音 → 実験開始"
+                : "参加者への説明が済んだら、スマートフォンで録音を開始してから実験を開始してください。";break;
             case "binding":title="参加者の端末を確認する";guide="参加者と使用端末の対応を確認してください。下の端末欄で選択・確認登録します";break;
             case "waiting":title="参加者の準備を待っています";guide=lobby!=null?lobby.StartBlockReason:"接続を確認してください";break;
             default:title="セッションを準備する";guide=d.experimentType=="Test"?"実験方式・カードセット・参加人数を選択して準備してください":"次回のID候補と割り当てを研究計画と照合し、確認して準備してください";break;
@@ -160,6 +163,7 @@ public sealed class SessionResetUI : MonoBehaviour
         resetButton.GetComponentInChildren<TMP_Text>().text=title;
         string validation=d.Validate(session.DraftExpectedParticipants,session.DraftMode,session.DraftCardSetId);
         resetButton.interactable=!IsConfirmationOpen && (action=="start" || action=="survey" || action=="binding" || action=="retry" && logger.IsOperational || action=="pair" && CompletedAndSaved || (action=="prepare"||action=="second") && CanReset && (action=="second"||validation==""));
+        if (logger != null && logger.IsAudioSyncPlaying) resetButton.interactable = false;
         confirmButton.interactable=ConfirmationValid;
         // Kept as a hidden API-compatible control; there is only one primary action.
         startButton.interactable=lobby!=null && lobby.CanStart && !IsConfirmationOpen;
@@ -187,6 +191,17 @@ public sealed class SessionResetUI : MonoBehaviour
             "次のステップ\n" + title;
         recording.text = action == "start" ? "録音を開始してください" :
             action == "running" ? "録音を継続してください" : IsCompleted ? "録音を停止してください" : "";
+        bool showAudioSync = ExperimentLogger.SupportsAudioSync && logger != null && logger.IsPreparedInCurrentRun &&
+            (IsCompleted || !lobby.HasStartRequestedOrStarted);
+        audioSyncButton.gameObject.SetActive(showAudioSync);
+        audioSyncButton.interactable = showAudioSync && !IsConfirmationOpen && logger.CanCaptureAudioSync(IsCompleted);
+        if (showAudioSync)
+        {
+            audioSyncButton.GetComponentInChildren<TMP_Text>().text = IsCompleted ? "終了同期音" : "開始同期音";
+            recording.text = IsCompleted
+                ? (logger.HasAudioSync(true) ? "録音を停止してください" : "終了同期音まで録音を継続")
+                : (logger.HasAudioSync(false) ? "録音を継続してください" : "録音開始後に開始同期音");
+        }
         resetButton.gameObject.SetActive(action == "prepare" || action == "binding" || action == "start" ||
             action == "retry" || action == "survey" || action == "second" || action == "pair");
         bool showSetup = settingPair || action == "binding";
@@ -197,11 +212,14 @@ public sealed class SessionResetUI : MonoBehaviour
             RenderMonitor(settingPair ? null : m, settingPair);
             nextMonitorRefresh = Time.unscaledTime + .2f;
         }
-        status.text=showSetup && action=="prepare" && validation!="" ? validation : guide;
+        status.text=showSetup && action=="prepare" && validation!="" ? validation :
+            showAudioSync && IsCompleted && !logger.HasAudioSync(true) && (action == "survey" || action == "prepare")
+                ? "終了同期音を取得してから録音を停止してください" : guide;
         reason.gameObject.SetActive(!showSetup);
         reason.text=action=="prepare" && validation!=""?validation:message;
         draft.text="次回設定（"+(session.HasDraftChanges || logger!=null && logger.Data.HasDraftChanges?"未適用の候補":"現在と一致")+"） ／ "+TypeName(d.experimentType)+"　"+Mode(session.DraftMode)+"　セット "+session.DraftCardSetId+"　"+session.DraftExpectedParticipants+"人";
         data.text=logger==null?"ログ記録機能がありません":(settingPair && IsCompleted ? "前回結果 " : "結果 ")+(IsCompleted?"確定済み":"未確定")+"　／　ログ保存 "+logger.SaveStatus+"　／　未保存 "+logger.UnsavedCount+"件";
+        if (showAudioSync) data.text += "　／　" + logger.AudioSyncStatus(IsCompleted);
         string problem=logger==null?"ログ記録機能がありません":!logger.IsOperational?"ログ記録機能が無効です":logger.LastError!=""?"保存に失敗しています。保存先を確認して再試行してください（詳細設定にエラー内容）":logger.IndexWarning!=""?"セッション一覧の更新失敗：ログ管理から再構築してください":"";
         if(lobby!=null && !lobby.IsConnected)problem="接続が切れています。参加者のQuestと実験者PCの接続を確認してください。\n"+problem;
         else if(lobby!=null && lobby.IsExperimentStarted && lobby.ConnectedParticipants!=session.AppliedExpectedParticipants)problem="参加者の接続台数が変わりました。接続と本人・端末の対応を確認してください。\n"+problem;
@@ -237,6 +255,8 @@ public sealed class SessionResetUI : MonoBehaviour
         dialog.SetActive(IsConfirmationOpen);
         if (IsConfirmationOpen) prompt.text="設定を確認してセッションを準備しますか？\n次回："+TypeName(d.experimentType)+" ／ "+Mode(session.DraftMode)+" ／ セット "+session.DraftCardSetId+" ／ "+session.DraftExpectedParticipants+"人\n"+
             (d.experimentType=="Test"?"ID・端末対応登録は不要です。":"ペア "+d.pairId+"　参加者 "+d.participant1Id+" / "+d.participant2Id+"\n"+d.allocationGroup+"　"+d.trialOrder+"回目（ID・割り当てを確認してください）")+"\n保存済みデータは保持されます。"+(IsCompleted?"分類作業は正常に終了しています。":lobby!=null && lobby.IsExperimentStarted?"進行中の実験を中断します。":"")+"\n準備後も実験開始は手動です。";
+        if (IsConfirmationOpen && showAudioSync && IsCompleted && !logger.HasAudioSync(true))
+            prompt.text += "\n終了同期音は未取得です。取得する場合は取消を押してください。";
     }
     private void RenderTrials(ExperimentDataPlan plan, ExperimentDataStore.Metadata applied)
     {
@@ -442,10 +462,18 @@ public sealed class SessionResetUI : MonoBehaviour
         BuildTierTable(monitoring);
 
         Panel("PersistentStatusBackground",frame,new Vector2(32,-978),new Vector2(1856,81),ExperimenterUIColors.Control);
-        data=Text("Data",canvasRoot.transform,new Vector2(-904,-450),new Vector2(1808,40),"",24);
-        warning=Text("ImportantWarning",canvasRoot.transform,new Vector2(-904,-487),new Vector2(1808,40),"",19);
+        data=Text("Data",canvasRoot.transform,new Vector2(-904,-450),new Vector2(1510,40),"",24);
+        warning=Text("ImportantWarning",canvasRoot.transform,new Vector2(-904,-487),new Vector2(1510,40),"",19);
         foreach (var label in new[] { data, warning }) label.rectTransform.anchorMin=label.rectTransform.anchorMax=new Vector2(.5f,.5f);
         warning.color=new Color(1,.72f,.45f);
+        audioSyncButton = Button("AudioSync",canvasRoot.transform,new Vector2(654,-459),new Vector2(250,51),"開始同期音",() =>
+        {
+            if (IsAdmin && !IsConfirmationOpen) logger?.CaptureAudioSync(IsCompleted);
+            Refresh();
+        });
+        var audioRect = audioSyncButton.GetComponent<RectTransform>();
+        audioRect.anchorMin = audioRect.anchorMax = new Vector2(.5f,.5f);
+        audioRect.anchoredPosition = new Vector2(654,-459);
         detailRoot=Rect("Advanced",canvasRoot.transform,new Vector2(.5f,.5f),new Vector2(-928,282),new Vector2(1856,710)).gameObject;
         detailRoot.GetComponent<RectTransform>().pivot=new Vector2(0,1);
         var dbg=detailRoot.AddComponent<RoundedPanelGraphic>();

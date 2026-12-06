@@ -74,6 +74,7 @@ public class ExperimentLobbyController : MonoBehaviour
             if (logger == null || !logger.IsOperational) return "Loggerが有効ではありません";
             if (logger.Data.StartBlockReason!="")return logger.Data.StartBlockReason;
             if (logger.UnsavedCount != 0 || logger.LastError != "") return "ログの保存が完了していません。保存を再試行してください";
+            if (logger.IsAudioSyncPlaying) return "同期音の再生と保存を待っています";
             if (!logger.IsPreparedInCurrentRun || !logger.HasMonotonicTiming) return "新規セッションの準備が必要です（今回の計時を確認できません）";
             if (sessionManager.AcknowledgedCount != sessionManager.SyncTargetCount) return "接続端末の現セッションACK・設定同期を待っています";
             if (ConnectedParticipants != ExpectedParticipants || ExpectedParticipants == 0) return ConnectedParticipants < ExpectedParticipants ? $"参加者が不足しています {ConnectedParticipants} / {ExpectedParticipants}" : $"参加者数を確認してください {ConnectedParticipants} / {ExpectedParticipants}";

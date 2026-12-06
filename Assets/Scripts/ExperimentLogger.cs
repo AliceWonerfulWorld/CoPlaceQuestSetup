@@ -36,6 +36,14 @@ public sealed class ExperimentLogger : MonoBehaviour
     private float nextRetry;
     private string preparedSession, cardLoggingSession;
     private NormalPlacementSync placement;
+    private ExperimentCsvLogStore.Observation audioStart, audioEnd, playingMarker;
+    private GameObject audioMarkerObject;
+    private AudioClip audioMarkerClip;
+    private double audioDeadline, audioWindowEnd;
+    private string audioError = "";
+    private const double AudioPulseSeconds = 0.09, AudioPulseInterval = 0.16;
+    public static bool SupportsAudioSync => Application.platform == RuntimePlatform.OSXEditor || Application.platform == RuntimePlatform.OSXPlayer;
+    public bool IsAudioSyncPlaying => playingMarker != null;
     private readonly HashSet<string> savedFinal = new HashSet<string>(), savedIndependent = new HashSet<string>();
     public bool IsOperational => isActiveAndEnabled && subscribed && CanWrite;
     public bool IsSaving { get; private set; }
@@ -81,7 +89,11 @@ public sealed class ExperimentLogger : MonoBehaviour
         if (network.IsReady) OnNetworkReady();
     }
     private void OnDeviceDisconnected(int client)=>dataManagement?.InvalidateBinding(client);
-    private void OnNetworkReady() { StopCardObservation(); dataManagement?.InvalidateBindings(); liveSession = null; baselineNeeded = true; }
+    private void OnNetworkReady()
+    {
+        if (IsAudioSyncPlaying) FailAudioSync("再接続で同期音が中断されました");
+        StopCardObservation(); dataManagement?.InvalidateBindings(); liveSession = null; baselineNeeded = true;
+    }
     private void Start() { wasWriter = CanWrite; SubscribeNetwork(); CaptureSnapshot(); }
     private void Update()
     {
@@ -99,9 +111,11 @@ public sealed class ExperimentLogger : MonoBehaviour
             CaptureSnapshot(); ObserveAllSubmissions("retained_snapshot");
         }
         if (pending.Count > 0 && Time.unscaledTime >= nextRetry) Drain();
+        UpdateAudioSync();
     }
     private void OnDisable()
     {
+        if (IsAudioSyncPlaying) FailAudioSync("同期音が中断されました");
         dataManagement?.InvalidateBindings();
         if (subscribed)
         {
@@ -121,6 +135,9 @@ public sealed class ExperimentLogger : MonoBehaviour
     private void EnsureSession(string id, string kind) => RecordEvent("SESSION_CREATED", id + ":SESSION_CREATED", observationKind: kind);
     private void OnResetStarted(string id)
     {
+        if (IsAudioSyncPlaying) FailAudioSync("セッション変更で同期音が中断されました");
+        audioStart = audioEnd = null;
+        audioError = "";
         cardLoggingSession = null;
         observedSubmissions.Clear();
         if (!CanWrite) return;
@@ -136,6 +153,7 @@ public sealed class ExperimentLogger : MonoBehaviour
     private void OnExperimentStarted(string id, string startId, ExperimentManager.ExperimentMode mode)
     {
         if (!CanWrite) return;
+        audioError = "";
         EnsureSession(id, "retained_snapshot"); RecordStart(id, startId, mode, Kind);
         if (id != preparedSession || Kind != "notification" || placement == null || network == null || !network.IsReady) return;
         cardLoggingSession = id;
@@ -279,6 +297,126 @@ public sealed class ExperimentLogger : MonoBehaviour
         ObserverClientId = participantRegistry.Network != null ? participantRegistry.Network.ClientNo.ToString(CultureInfo.InvariantCulture) : "",
         ObservedAtUtc = DateTimeOffset.UtcNow, MonotonicSeconds = (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency,
         ObservationKind = kind, CardSetId = sessionManager.CurrentCardSetId };
+
+    private bool SameAudioSession(ExperimentCsvLogStore.Observation entry) =>
+        entry != null && entry.SessionId == sessionManager.CurrentSessionId && entry.Epoch == sessionManager.SessionEpoch;
+
+    public bool HasAudioSync(bool end)
+    {
+        var marker = end ? audioEnd : audioStart;
+        return SameAudioSession(marker) && !pending.Contains(marker);
+    }
+
+    public string AudioSyncStatus(bool end)
+    {
+        var marker = end ? audioEnd : audioStart;
+        if (SameAudioSession(marker)) return pending.Contains(marker) ? "同期ログ未保存" : "同期マーカー保存済み";
+        if (IsAudioSyncPlaying) return "同期音を再生中";
+        return audioError == "" ? "同期マーカー未取得" : audioError;
+    }
+
+    public bool CanCaptureAudioSync(bool end) =>
+        Application.isPlaying && SupportsAudioSync && IsPreparedInCurrentRun && !sessionManager.IsResettingSession && lobby.IsConnected &&
+        !IsAudioSyncPlaying && !SameAudioSession(end ? audioEnd : audioStart) &&
+        pending.Count == 0 && LastError == "" &&
+        (end ? lobby.IsExperimentStarted && finalAgreement.IsBoardConfirmed && AreRequiredAnswersSaved :
+            !lobby.HasStartRequestedOrStarted && !finalAgreement.IsBoardConfirmed && lobby.CanStart);
+
+    public void CaptureAudioSync(bool end)
+    {
+        if (!CanCaptureAudioSync(end)) return;
+        audioError = "";
+        try
+        {
+            if (AudioListener.pause || AudioListener.volume <= 0 || AudioSettings.outputSampleRate <= 0)
+                throw new InvalidOperationException("Unityの音声出力設定を確認してください");
+            audioMarkerObject = new GameObject("Local Audio Sync");
+            audioMarkerObject.transform.SetParent(transform, false);
+            if (!FindObjectsByType<AudioListener>(FindObjectsSortMode.None).Any(listener => listener.isActiveAndEnabled))
+                audioMarkerObject.AddComponent<AudioListener>();
+            var source = audioMarkerObject.AddComponent<AudioSource>();
+            source.playOnAwake = false;
+            source.spatialBlend = 0;
+            source.priority = 0;
+            int rate = AudioSettings.outputSampleRate;
+            int pulses = end ? 3 : 2;
+            int interval = (int)Math.Round(rate * AudioPulseInterval);
+            int width = (int)Math.Round(rate * AudioPulseSeconds);
+            var samples = new float[(pulses - 1) * interval + width];
+            for (int pulse = 0; pulse < pulses; pulse++)
+            {
+                double frequency = end ? 1200 - 200 * pulse : 800 + 200 * pulse;
+                for (int i = 0; i < width; i++)
+                {
+                    double t = (double)i / rate;
+                    double ramp = Math.Min(1, Math.Min(t, (double)(width - 1 - i) / rate) / 0.008);
+                    samples[pulse * interval + i] = (float)(0.18 * ramp * Math.Sin(2 * Math.PI * frequency * t));
+                }
+            }
+            audioMarkerClip = AudioClip.Create("Audio sync", samples.Length, 1, rate, false);
+            if (!audioMarkerClip.SetData(samples, 0)) throw new InvalidOperationException("同期音を生成できません");
+            source.clip = audioMarkerClip;
+
+            string type = end ? "AUDIO_SYNC_END" : "AUDIO_SYNC_START";
+            var marker = CreateObservation(type, sessionManager.CurrentSessionId + ":" + sessionManager.SessionEpoch + ":" + type, "", "local_audio");
+            marker.Metadata = null;
+            // Sample the DSP clock between two monotonic reads, near the UTC read.
+            double before = (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
+            double dsp = AudioSettings.dspTime;
+            marker.ObservedAtUtc = DateTimeOffset.UtcNow;
+            marker.MonotonicSeconds = (before + (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency) / 2;
+            AudioSettings.GetDSPBufferSize(out int bufferLength, out int bufferCount);
+            double bufferSeconds = (double)bufferLength * bufferCount / rate;
+            double lead = Math.Max(0.20, 2 * bufferSeconds);
+            if (lead > 1) throw new InvalidOperationException("音声バッファが大きすぎます");
+            marker.AudioSync = new ExperimentCsvLogStore.AudioSyncTiming { SampledDspSeconds = dsp, ScheduledDspSeconds = dsp + lead };
+            source.PlayScheduled(marker.AudioSync.ScheduledDspSeconds);
+            audioWindowEnd = marker.AudioSync.ScheduledDspSeconds + audioMarkerClip.length + bufferSeconds;
+            audioDeadline = Time.realtimeSinceStartupAsDouble + audioWindowEnd - dsp + 2;
+            playingMarker = marker;
+        }
+        catch (Exception error) { FailAudioSync("同期音の再生失敗：" + error.Message); }
+    }
+
+    private void UpdateAudioSync()
+    {
+        if (!IsAudioSyncPlaying) return;
+        if (!IsPreparedInCurrentRun || !SameAudioSession(playingMarker) || sessionManager.IsResettingSession ||
+            !lobby.IsConnected || AudioListener.pause || AudioListener.volume <= 0 ||
+            audioMarkerObject == null || audioMarkerClip == null || AudioSettings.outputSampleRate != audioMarkerClip.frequency ||
+            Time.realtimeSinceStartupAsDouble > audioDeadline)
+        {
+            FailAudioSync("同期音を確認できませんでした。接続と音声出力を確認してください");
+            return;
+        }
+        if (AudioSettings.dspTime < audioWindowEnd) return;
+        var marker = playingMarker;
+        ReleaseAudioSync();
+        if (marker.EventType == "AUDIO_SYNC_END") audioEnd = marker;
+        else audioStart = marker;
+        pending.Enqueue(marker);
+        Drain();
+    }
+
+    private void FailAudioSync(string error)
+    {
+        ReleaseAudioSync();
+        audioError = error;
+        Debug.LogWarning("[Audio Sync] " + error, this);
+    }
+
+    private void ReleaseAudioSync()
+    {
+        playingMarker = null;
+        if (audioMarkerObject != null)
+        {
+            audioMarkerObject.SetActive(false);
+            Destroy(audioMarkerObject);
+        }
+        if (audioMarkerClip != null) Destroy(audioMarkerClip);
+        audioMarkerObject = null;
+        audioMarkerClip = null;
+    }
     public bool RecordEvent(string eventType, string eventId, string participantId = "", string condition = "", string observationKind = "notification", string participantsAtStart = "")
     {
         if (!CanWrite || sessionManager == null || string.IsNullOrEmpty(sessionManager.CurrentSessionId)) return false;
@@ -287,6 +425,7 @@ public sealed class ExperimentLogger : MonoBehaviour
     }
     public bool TryFlushBeforeReset()
     {
+        if (IsAudioSyncPlaying) return false;
         if (!isActiveAndEnabled || !subscribed || !CanWrite) { LastError = "ExperimentLogger is not active / configured as PC Experimenter"; return false; }
         try {
             if (lobby.IsExperimentStarted && lobby.StartedMode == ExperimentManager.ExperimentMode.Proposed &&
