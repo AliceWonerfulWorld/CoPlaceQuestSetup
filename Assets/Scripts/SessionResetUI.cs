@@ -20,6 +20,9 @@ public sealed partial class SessionResetUI : MonoBehaviour
     private GameObject stepCard, tierTable;
     private readonly TMP_Text[] trialLabels = new TMP_Text[2];
     private readonly TMP_Text[] participantLabels = new TMP_Text[2];
+    private readonly System.Collections.Generic.Dictionary<string, int> holdPreviouslySeen = new();
+    private string holdDisplaySession;
+    private readonly TMP_Text[] participantHolds = new TMP_Text[2];
     private readonly TMP_Text[] participantDetails = new TMP_Text[2];
     private readonly RectTransform[] tierRows = new RectTransform[7];
     private readonly TMP_Text[,] tierCards = new TMP_Text[7, 8];
@@ -36,7 +39,7 @@ public sealed partial class SessionResetUI : MonoBehaviour
     private long confirmationEpoch;
     private bool collapsed, showDetails, confirmingRetry;
     private GameObject detailRoot;
-    private TMP_Text warning, detailPath, detailSave, detailPairHeading;
+    private TMP_Text warning, holdWarning, detailPath, detailSave, detailPairHeading;
     private UnityEngine.UI.Button abortButton;
     private ExperimentDataManagementUI dataManagementUI;
     public bool IsConfirmationOpen { get; private set; }
@@ -266,6 +269,7 @@ public sealed partial class SessionResetUI : MonoBehaviour
             string state = logger.AudioSyncStatus(action == "audioEnd");
             if (state != "同期マーカー未取得") problem += "　" + state;
         }
+        holdWarning.text = logger?.HoldObservationWarning ?? "";
         warning.text=problem.Replace("\n", "　").Trim();
         draft.gameObject.SetActive(settingPair || action == "second");
         foreach(string type in new[]{"Test","Pilot","Main"})
@@ -323,6 +327,11 @@ public sealed partial class SessionResetUI : MonoBehaviour
 
     private void RenderMonitor(ExperimentDataStore.Metadata applied, bool settingPair)
     {
+        if (holdDisplaySession != session.CurrentSessionId)
+        {
+            holdPreviouslySeen.Clear();
+            holdDisplaySession = session.CurrentSessionId;
+        }
         var network = registry.Network;
         bool connected = network != null && network.IsReady;
         var alive = connected ? network.GetAliveClients(includeStealthClients:true) : Array.Empty<int>();
@@ -351,6 +360,9 @@ public sealed partial class SessionResetUI : MonoBehaviour
                 (client > 0 ? "　接続中" : connected ? "　端末未照合／切断中" : "　未接続");
             participantDetails[i].text = (client > 0 ? $"端末番号 {client}" : "端末番号 未確認") + "　" + bound + "　" + (synced ? "ACK済み" : "ACK未確認") + "\n" +
                 (proposed ? (didSubmit ? "提出済み" : synced ? "提出待ち" : "提出 未同期") + "　" : "") + consent;
+            participantHolds[i].text = "保持観測 " + (!connected ? "切断" : client == 0 ? (clients.Length == 0 || (holdPreviouslySeen.TryGetValue(id ?? "", out var formerClient) && !alive.Contains(formerClient)) ?
+                    "切断" : "端末未照合") : logger.HoldMonitorText(client));
+            if (client > 0 && !string.IsNullOrEmpty(id)) holdPreviouslySeen[id] = client;
         }
 
         bool shared = connected && !session.IsResettingSession && agreement != null &&
@@ -491,23 +503,29 @@ public sealed partial class SessionResetUI : MonoBehaviour
 
         var monitoring = Rect("Monitoring", canvasRoot.transform, new Vector2(.5f,.5f), new Vector2(-218,282), new Vector2(1146,730));
         monitoring.pivot = new Vector2(0,1);
-        Panel("ParticipantSection",monitoring,Vector2.zero,new Vector2(1146,175),ExperimenterUIColors.Control);
+        Panel("ParticipantSection",monitoring,Vector2.zero,new Vector2(1146,195),ExperimenterUIColors.Control);
         Text("PeopleHeading",monitoring,new Vector2(18,-12),new Vector2(300,45),"参加者の状態",27).fontStyle=FontStyles.Bold;
         monitor=Text("ReadOnlyStatus",monitoring,new Vector2(345,-14),new Vector2(780,38),"",23);
         monitor.alignment=TextAlignmentOptions.TopRight;
         for (int i=0; i<participantLabels.Length; i++)
         {
-            var card = DashboardCard("Participant"+(i+1),monitoring,new Vector2(18 + 556*i,-56),new Vector2(538,112));
+            var card = DashboardCard("Participant"+(i+1),monitoring,new Vector2(18 + 556*i,-56),new Vector2(538,132));
             participantLabels[i]=Text("Identity",card,new Vector2(14,-8),new Vector2(510,38),"",24);
             participantLabels[i].fontStyle=FontStyles.Bold;
-            participantDetails[i]=Text("ConnectionAndConsent",card,new Vector2(14,-42),new Vector2(510,67),"",21);
+            participantDetails[i]=Text("ConnectionAndConsent",card,new Vector2(14,-42),new Vector2(510,58),"",19);
+            participantHolds[i]=Text("HoldObservation",card,new Vector2(14,-97),new Vector2(510,34),"",15);
+            participantHolds[i].enableAutoSizing = true;
+            participantHolds[i].fontSizeMin = 10;
+            participantHolds[i].fontSizeMax = 15;
         }
         BuildTierTable(monitoring);
 
         Panel("PersistentStatusBackground",frame,new Vector2(32,-978),new Vector2(1856,81),ExperimenterUIColors.Control);
         data=Text("Data",canvasRoot.transform,new Vector2(-904,-450),new Vector2(1510,40),"",24);
         warning=Text("ImportantWarning",canvasRoot.transform,new Vector2(-904,-487),new Vector2(1510,40),"",19);
-        foreach (var label in new[] { data, warning }) label.rectTransform.anchorMin=label.rectTransform.anchorMax=new Vector2(.5f,.5f);
+        holdWarning=Text("HoldWarning",canvasRoot.transform,new Vector2(610,-450),new Vector2(285,73),"",15);
+        holdWarning.color=new Color(1,.72f,.45f);
+        foreach (var label in new[] { data, warning, holdWarning }) label.rectTransform.anchorMin=label.rectTransform.anchorMax=new Vector2(.5f,.5f);
         warning.color=new Color(1,.72f,.45f);
         warning.enableAutoSizing = true;
         warning.fontSizeMin = 15;
@@ -581,7 +599,7 @@ public sealed partial class SessionResetUI : MonoBehaviour
 
     private void BuildTierTable(Transform monitoring)
     {
-        var table = DashboardCard("TierTable",monitoring,new Vector2(0,-193),new Vector2(1146,515));
+        var table = DashboardCard("TierTable",monitoring,new Vector2(0,-213),new Vector2(1146,515));
         tierTable = table.gameObject;
         Text("TierHeading",table,new Vector2(18,-14),new Vector2(590,50),"共同分類のカード配置",31).fontStyle=FontStyles.Bold;
         tierCount=Text("ClassifiedCount",table,new Vector2(607,-18),new Vector2(516,46),"",25);

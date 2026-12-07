@@ -440,6 +440,7 @@ public static class ParticipantUIVerification
                         ParticipantVerificationSession.Set(logger,"store",originalStore);management.Refresh();
                         Check(management.CanReset && management.PreparationActionLabel=="次のセッションを準備する",tag+" save recovery restores next preparation");
                     }
+                    ParticipantVerificationSession.Call(logger, "SaveHoldObservations");
                     foreach(string file in Directory.GetFiles(folder,"*.csv")) previousCsv[file]=File.ReadAllBytes(file);
                     foreach(var e in people) foreach(var t in e.scene.GetRootGameObjects().SelectMany(o=>o.GetComponentsInChildren<TMP_Text>()).Where(t=>t.isActiveAndEnabled && (t.GetComponentInParent<Canvas>()==null || t.GetComponentInParent<Canvas>().enabled)))
                     {

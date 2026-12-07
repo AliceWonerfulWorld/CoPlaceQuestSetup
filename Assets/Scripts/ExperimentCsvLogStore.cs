@@ -154,6 +154,11 @@ public sealed class ExperimentCsvLogStore
     public string RootDirectory => root;
     public bool HasMonotonicOrigin(string sessionId) => sessionId != null && origins.TryGetValue(sessionId, out var origin) && origin.HasValue;
 
+    internal string HoldElapsed(string sessionId, double timestamp) =>
+        HasMonotonicOrigin(sessionId)
+            ? Math.Max(0, timestamp - origins[sessionId].Value).ToString("F6", CultureInfo.InvariantCulture)
+            : "";
+
     public ExperimentCsvLogStore(string rootDirectory, string observerRunId = null)
     {
         root = Path.GetFullPath(rootDirectory);

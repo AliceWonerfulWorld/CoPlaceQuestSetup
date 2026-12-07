@@ -9,7 +9,7 @@ using Debug = UnityEngine.Debug;
 
 // PC observations only. ClientNo identifies a connection, never a research participant.
 [DefaultExecutionOrder(-2000)]
-public sealed class ExperimentLogger : MonoBehaviour
+public sealed partial class ExperimentLogger : MonoBehaviour
 {
     [SerializeField] private ExperimentSessionManager sessionManager;
     [SerializeField] private ExperimentParticipantRegistry participantRegistry;
@@ -89,9 +89,15 @@ public sealed class ExperimentLogger : MonoBehaviour
         network.OnGlobalVariableChanged.AddListener(OnPlacementChanged);
         if (network.IsReady) OnNetworkReady();
     }
-    private void OnDeviceDisconnected(int client)=>dataManagement?.InvalidateBinding(client);
+    private void OnDeviceDisconnected(int client)
+    {
+        if (holdPeers.ContainsKey(client) || participantRegistry.IsRegisteredParticipant(client))
+            InvalidateHoldPeer(client, "participant_disconnected");
+        dataManagement?.InvalidateBinding(client);
+    }
     private void OnNetworkReady()
     {
+        CloseHoldObservation("pc_reconnected", true);
         if (IsAudioSyncPlaying) FailAudioSync("再接続で同期音が中断されました");
         StopCardObservation(); dataManagement?.InvalidateBindings(); liveSession = null; baselineNeeded = true;
     }
@@ -100,7 +106,7 @@ public sealed class ExperimentLogger : MonoBehaviour
     {
         dataManagement?.ObserveConnections();
         SubscribeNetwork();
-        if (network == null || !network.IsReady) { StopCardObservation(); liveSession = null; baselineNeeded = true; }
+        if (network == null || !network.IsReady) { CloseHoldObservation("pc_disconnected", true); StopCardObservation(); liveSession = null; baselineNeeded = true; }
         if (CanWrite && !wasWriter) { liveSession = null; baselineNeeded = true; }
         wasWriter = CanWrite;
         if (baselineNeeded && CanWrite && network != null && network.IsReady && !sessionManager.IsResettingSession &&
@@ -112,6 +118,7 @@ public sealed class ExperimentLogger : MonoBehaviour
             CaptureSnapshot(); ObserveAllSubmissions("retained_snapshot");
         }
         if (pending.Count > 0 && Time.unscaledTime >= nextRetry) Drain();
+        UpdateHoldObservation();
         UpdateAudioSync();
     }
     private void OnDisable()
@@ -128,14 +135,17 @@ public sealed class ExperimentLogger : MonoBehaviour
         if (network != null) { network.OnReady.RemoveListener(OnNetworkReady);
             network.OnAvatarDisconnected.RemoveListener(OnDeviceDisconnected); network.OnClientVariableChanged.RemoveListener(OnClientChanged);
             network.OnGlobalVariableChanged.RemoveListener(OnPlacementChanged); }
+        CloseHoldObservation("observer_disabled", true);
+        SaveHoldObservations();
         StopCardObservation();
         preparedSession = null;
         subscribed = false; network = null; liveSession = null; Drain();
     }
-    private void OnApplicationQuit() { StopCardObservation(); Drain(); }
+    private void OnApplicationQuit() { CloseHoldObservation("observer_quit", true); SaveHoldObservations(); StopCardObservation(); Drain(); }
     private void EnsureSession(string id, string kind) => RecordEvent("SESSION_CREATED", id + ":SESSION_CREATED", observationKind: kind);
     private void OnResetStarted(string id)
     {
+        CloseHoldObservation("session_reset", false);
         if (IsAudioSyncPlaying) FailAudioSync("セッション変更で同期音が中断されました");
         audioStart = audioEnd = null;
         audioError = "";
@@ -170,7 +180,11 @@ public sealed class ExperimentLogger : MonoBehaviour
         RecordEvent("EXPERIMENT_STARTED", id + ":EXPERIMENT_STARTED:" + startId, condition: mode.ToString(), observationKind: kind,
             participantsAtStart: string.Join(";", participantRegistry.ParticipantClientNos.Select(n => n.ToString(CultureInfo.InvariantCulture))));
     }
-    private void OnBoardConfirmed(IReadOnlyDictionary<string, string> placements) { if (CanWrite && lobby.IsExperimentStarted) CaptureFinal(Kind); }
+    private void OnBoardConfirmed(IReadOnlyDictionary<string, string> placements)
+    {
+        CloseHoldObservation("board_confirmed", false);
+        if (CanWrite && lobby.IsExperimentStarted) CaptureFinal(Kind);
+    }
     private void OnRevealed() { if (CanWrite && lobby.IsExperimentStarted && reveal.HasRevealed) CaptureReveal(Kind); }
     private void OnSharedStarted(string id)
     {
@@ -222,6 +236,10 @@ public sealed class ExperimentLogger : MonoBehaviour
     }
     private void OnClientChanged(int client, string name, string oldValue, string value)
     {
+        if (name == FinalAgreementManager.HeldVariable) ObserveHoldValue(client, value);
+        else if (name == ExperimentParticipantRegistry.RoleVariable && value != "Participant" &&
+                 holdPeers.ContainsKey(client))
+            InvalidateHoldPeer(client, "participant_role_lost");
         if (!CanWrite || network == null || !network.IsReady || sessionManager.IsResettingSession || !lobby.IsExperimentStarted ||
             sessionManager.CurrentMode != ExperimentManager.ExperimentMode.Proposed || !participantRegistry.IsRegisteredParticipant(client)) return;
         if (name == IndependentAnswerSubmission.SubmittedVariable || name == IndependentAnswerSubmission.ProofVariable ||

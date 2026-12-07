@@ -125,7 +125,8 @@ public static class PilotCardSetVerification
                 string setLog = Path.Combine(exp.components.OfType<ExperimentLogger>().Single().SessionDirectory(exp.session.CurrentSessionId), "card_set.csv");
                 Check(File.Exists(setLog) && ExperimentCsvLogStore.ReadCsv(setLog)[1][1] == set.ToString(), label + " logs immutable card set in additive sidecar");
                 Check(ExperimentCsvLogStore.ReadCsv(Path.Combine(exp.components.OfType<ExperimentLogger>().Single().SessionDirectory(exp.session.CurrentSessionId), "phase_events.csv"))[0].SequenceEqual(ExperimentCsvLogStore.EventColumns), label + " existing phase CSV schema preserved");
-                foreach (string file in Directory.GetFiles(exp.components.OfType<ExperimentLogger>().Single().SessionDirectory(exp.session.CurrentSessionId), "*.csv")) savedCsv[file] = File.ReadAllBytes(file);
+                ParticipantVerificationSession.Call(logger, "SaveHoldObservations");
+                foreach (string file in Directory.GetFiles(logger.SessionDirectory(exp.session.CurrentSessionId), "*.csv")) savedCsv[file] = File.ReadAllBytes(file);
                 Capture(a, label.Replace('/', '-'));
             }
             report.passed = true;

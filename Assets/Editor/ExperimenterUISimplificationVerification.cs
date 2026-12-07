@@ -196,9 +196,77 @@ public static class ExperimenterUISimplificationVerification
                     if(type=="Main"&&count==2)
                         ExperimenterControlPanelVerification.Capture(host,independent?"dashboard-04-proposed-shared":"dashboard-02-normal-shared",
                             independent?1920:1280,independent?1080:800);
+                    if (type == "Main" && count == 2)
+                    {
+                        var keys = people[0].placements.CardIds.OrderBy(id => id).ToArray();
+                        var trialFolder = logger.SessionDirectory(host.session.CurrentSessionId);
+                        var dropPath = Path.Combine(trialFolder, "card_operations.csv");
+                        byte[] dropBefore = File.ReadAllBytes(dropPath);
+                        var receive = typeof(ExperimentLogger).GetMethod("OnClientChanged", Flags);
+                        void Held(int person, string value, bool otherSession = false)
+                        {
+                            string raw = value == null ? null : otherSession
+                                ? "{\"session\":\"old-session\",\"value\":\"none\"}"
+                                : SessionVariableTransport.Encode(host.session, value);
+                            receive.Invoke(logger, new object[] { people[person].net.ClientNo, FinalAgreementManager.HeldVariable, null, raw });
+                        }
+                        Held(0, "invalid_card"); Held(0, "none", true);
+                        Held(0, "none"); Held(1, "none");
+                        Held(0, keys[0]); Held(0, "none"); // Received between UI refreshes, with no Drop.
+                        Held(0, keys[0]); Held(0, keys[1] + "," + keys[2]); Held(1, keys[1]);
+                        ui.Refresh();
+                        Check(logger.HoldMonitorText(people[0].net.ClientNo).Contains(keys[1]) &&
+                              logger.HoldMonitorText(people[1].net.ClientNo).Contains(keys[1]), tag+" shared held card is visible for both participants");
+                        if (!independent)
+                            ExperimenterControlPanelVerification.Capture(host, "card-hold-observation", 1920, 1080);
+                        Held(0, null);
+                        Held(0, keys[1]); // Retained value must not reopen the peer.
+                        Check(logger.HoldMonitorText(people[0].net.ClientNo) == "未観測", tag+" missing variable clears live evidence");
+                        Held(0, "none");
+                        int reusedClient = people[1].net.ClientNo;
+                        string reboundParticipant = service.Applied.plan.participant2Id;
+                        typeof(ExperimentLogger).GetMethod("OnDeviceDisconnected", Flags)
+                            .Invoke(logger, new object[] { reusedClient });
+                        Held(1, keys[2]);
+                        Check(logger.HoldMonitorText(reusedClient) == "端末未照合", tag+" lost binding never supplies a participant ID");
+                        Check(service.ConfirmBinding(reboundParticipant, reusedClient, "fixture re-identification"),
+                            tag+" reused client requires explicit re-identification");
+                        Held(1, keys[2]);
+                        Check(logger.HoldMonitorText(reusedClient) == "未観測", tag+" retained nonempty value cannot reopen reused client");
+                        Held(1, "none");
+                        var holdFile = Path.Combine(trialFolder, "card_hold_observations.csv");
+                        if (!File.Exists(holdFile))
+                        {
+                            Directory.CreateDirectory(holdFile);
+                            int required = logger.UnsavedCount;
+                            ParticipantVerificationSession.Call(logger, "SaveHoldObservations");
+                            Check(logger.HoldObservationWarning.Contains("保持ログ保存失敗") &&
+                                  logger.UnsavedCount == required && logger.LastError == "",
+                                  tag+" blocked sidecar stays queued independently of required logs");
+                            Directory.Delete(holdFile);
+                        }
+                        ParticipantVerificationSession.Call(logger, "SaveHoldObservations");
+                        var observations = File.ReadAllLines(holdFile).Skip(1).Select(line => line.Trim('\"').Split(new[] { "\",\"" }, StringSplitOptions.None)).ToArray();
+                        Check(observations.Count(row => row[8] == "HOLD_BASELINE_OBSERVED") == 4 &&
+                              observations.Count(row => row[8] == "HELD_CARD_REMOVED_OBSERVED") == 2 &&
+                              observations.Any(row => row[8] == "HOLD_OBSERVATION_INTERRUPTED" && row[16] == "variable_missing"),
+                              tag+" baseline and interruption are separate from received release");
+                        Check(observations.Any(row => row[8] == "HOLD_OBSERVATION_INTERRUPTED" && row[16] == "participant_disconnected") &&
+                              File.ReadAllBytes(dropPath).SequenceEqual(dropBefore),
+                              tag+" disconnect is not a release and the Drop CSV is unchanged");
+                        Check(observations.GroupBy(row => row[6]).Any(grouped => grouped.Count() == 3 &&
+                              grouped.Select(row => row[15]).Distinct().Count() == 1) &&
+                              observations.All(row => row[3] == logger.ObservationRunId && row[15] != ""),
+                              tag+" multiple differences share an observation and PC time");
+                    }
                     foreach(var person in people)person.agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(group,6);ui.Refresh();
                 }
-                Complete(false);Capture("end-marker");Check(ui.NextAction=="audioEnd"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
+                Complete(false);
+                string blockedHoldFile = type == "Main" && count == 2
+                    ? Path.Combine(logger.SessionDirectory(first), "card_hold_observations.csv") : null;
+                if (blockedHoldFile != null) Directory.CreateDirectory(blockedHoldFile + ".tmp");
+                ParticipantVerificationSession.Call(logger, "SaveHoldObservations");
+                Capture("end-marker");Check(ui.NextAction=="audioEnd"&&service.Applied.status=="completed"&&service.Applied.saveStatus=="complete",tag+" saved normal finish offers second trial and questionnaire guide");
                 var oldBytes=Directory.GetFiles(logger.SessionDirectory(first),"*.csv").ToDictionary(p=>p,File.ReadAllBytes);
                 // A save failure must block all continuation, even after a completed result.
                 var original=typeof(ExperimentLogger).GetField("store",Flags).GetValue(logger);string bad=Path.GetFullPath(folder+"/bad-"+Guid.NewGuid().ToString("N"));File.WriteAllText(bad,"blocks directory");ParticipantVerificationSession.Set(logger,"store",new ExperimentCsvLogStore(bad));logger.RecordEvent("UI_SAVE_FAILURE",Guid.NewGuid().ToString("N"));ui.Refresh();
@@ -217,6 +285,17 @@ public static class ExperimenterUISimplificationVerification
                 ui.PerformNextAction();Check(ui.IsConfirmationOpen&&service.Draft.trialOrder==2&&service.Draft.participant1Id=="P001"&&host.session.CurrentSessionId==first,tag+" second action inherits Draft and asks before Reset");
                 ui.ConfirmReset();foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,16);ui.Refresh();
                 Check(service.Applied.plan.trialOrder==2&&host.session.SessionMode==ExperimentManager.ExperimentMode.Proposed&&host.session.CurrentCardSetId=="B"&&ui.NextAction=="binding"&&!host.lobby.CanStart,tag+" second trial resets and requires fresh device confirmation");
+                if (blockedHoldFile != null)
+                {
+                    Check(logger.HoldObservationWarning.Contains("保持ログ保存失敗"),
+                        tag+" prior unsaved auxiliary rows remain visible after Reset");
+                    Directory.Delete(blockedHoldFile + ".tmp");
+                    ParticipantVerificationSession.Call(logger, "SaveHoldObservations");
+                    Check(File.ReadAllText(blockedHoldFile).Contains("HOLD_OBSERVATION_ENDED") &&
+                          !logger.HoldObservationWarning.Contains("保持ログ保存失敗"),
+                          tag+" retry writes the previous session ending after Reset");
+                    oldBytes[blockedHoldFile] = File.ReadAllBytes(blockedHoldFile);
+                }
                 ConfirmDevices();Act("recordStart");Check(ui.NextAction=="audioStart",tag+" second session requires a fresh start marker");Marker(false);Act("start");foreach(var person in people)ProposedRevealVerification.Deliver(host,person);ParticipantVerificationSession.Tick(group,4);Complete(true);
                 Check(ui.NextAction=="audioEnd"&&logger.AreRequiredAnswersSaved,tag+" two saved trials offer next pair with questionnaire guide");
                 Check(oldBytes.All(p=>File.ReadAllBytes(p.Key).SequenceEqual(p.Value)),tag+" first-trial CSVs unchanged after second trial");

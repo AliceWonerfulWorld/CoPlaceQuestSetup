@@ -138,6 +138,7 @@ public static class AnswerLoggingVerification
 
                         }
                         else Check(!File.Exists(Path.Combine(folder, "independent_answers.csv")), label + " Normal has no independent CSV");
+                        Call(Log(exp), "SaveHoldObservations");
                         foreach (string file in Directory.GetFiles(folder, "*.csv")) saved[file] = File.ReadAllBytes(file);
                     }
                     // Interrupted trials need no nonexistent final answer, but have an explicit outcome.
