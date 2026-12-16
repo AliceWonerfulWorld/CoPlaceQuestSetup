@@ -112,7 +112,13 @@ public sealed partial class SessionResetUI : MonoBehaviour
             case "retry": RetrySave();break;
             case "prepare": RequestConfirmation();break;
             case "second": if(logger.Data.PrepareSecondDraft())RequestConfirmation();else message="1回目の正常終了・保存完了を確認してください";break;
-            case "pair": message=logger.Data.ClosePair() && logger.Data.SuggestNewPair(logger.Data.Draft.experimentType)?"新しいペアのID候補です。IDと割り当てを確認して準備してください":logger.Data.LastError;break;
+            case "pair":
+                if (logger.Data.ClosePair())
+                {
+                    logger.Data.SuggestNewPair(logger.Data.Draft.experimentType);
+                    message = "ペア終了。次のセッションを準備するとQuestを初期化します。";
+                }
+                break;
             case "start": lobby.StartExperiment();break;
             case "binding": var field=controls.transform.Find("ExperimentDataManagement/Device1");if(field!=null)field.GetComponent<TMP_Dropdown>().Show();message="本人と端末を照合して、下の端末選択欄から確認登録してください";break;
         }
@@ -158,14 +164,14 @@ public sealed partial class SessionResetUI : MonoBehaviour
             case "survey":title="アンケートの回答完了を確認する";guide=m?.plan.trialOrder==2?"録音を停止し、作業後・実験終了後アンケートを案内してください。":"録音を停止し、作業後アンケートを案内してください。";break;
             case "second":title="2回目の実験を準備する";guide="休憩を案内してください。再開できることを確認し、同じペアの2回目を準備してください。";break;
             case "review":title="1回目の記録を確認してください";guide="2回目は終了・保存済みです。1回目の正常終了・保存記録がありません。詳細設定から不足する試行を準備してください";break;
-            case "pair":title="次のペアを準備する";guide="最終確認済み。次のペアのID候補を表示します。";break;
+            case "pair":title="ペアを終了する";guide="両試行の保存と回答確認が完了しました。次のID候補を表示します。Questの初期化は次のセッションの準備確定時です。";break;
             case "start":title="実験を開始する";guide=ExperimentLogger.SupportsAudioSync
                 ? (Research ? "収録の確認と開始同期音の工程が完了しました。" : "説明 → 録音開始 → 開始同期音 → 実験開始")
                 : "参加者への説明が済んだら、スマートフォンで録音を開始してから実験を開始してください。";break;
             case "binding":title="参加者の端末を確認する";guide="参加者と使用端末の対応を確認してください。下の端末欄で選択・確認登録します";break;
             case "paused":title="進行を中断しています";guide="続行の可否を判断してください。詳細設定から中断状態を解除するか、未完了試行を再準備できます。";break;
             case "waiting":title="参加者の準備を待っています";guide=lobby!=null?lobby.StartBlockReason:"接続を確認してください";break;
-            default:title="セッションを準備する";guide=d.experimentType=="Test"?"実験方式・カードセット・参加人数を選択して準備してください":"次回のID候補と割り当てを研究計画と照合し、確認して準備してください";break;
+            default:title="次のセッションを準備する";guide=d.experimentType=="Test"?"実験方式・カードセット・参加人数を選択して準備してください":"IDと割り当てを実験計画と照合してください。準備を確定するとQuestを初期化します。";break;
         }
         resetButton.GetComponentInChildren<TMP_Text>().text=title;
         string validation=d.Validate(session.DraftExpectedParticipants,session.DraftMode,session.DraftCardSetId);
@@ -207,7 +213,9 @@ public sealed partial class SessionResetUI : MonoBehaviour
             (string.IsNullOrEmpty(shownPlan.participant1Id) ? "" : "　" + shownPlan.participant1Id +
                 (string.IsNullOrEmpty(shownPlan.participant2Id) ? "" : " / " + shownPlan.participant2Id));
         RenderTrials(shownPlan, settingPair ? null : m);
-        phaseHeading.text = action == "paused" ? "進行中断" : workflowAction ? WorkflowHeading(action, surveyStage) : settingPair ? "ペア設定" : action == "survey" ? "アンケート待ち" : action == "retry" ? "保存エラー" : CurrentPhase;
+        phaseHeading.text = action == "paused" ? "進行中断" : workflowAction ? WorkflowHeading(action, surveyStage) :
+            settingPair ? (logger.Data.PairClosed ? "前ペア終了・次ペア準備前" : "ペア設定") :
+            action == "start" ? "開始可能・Quest画面を目視確認" : action == "survey" ? "アンケート待ち" : action == "retry" ? "保存エラー" : CurrentPhase;
         nextStep.text = action == "running" ? "次のステップ\n" +
             (agreement != null && agreement.IsAgreementPhase ? "全員の同意 → 結果保存" :
                 revealMonitor != null && revealMonitor.HasRevealed ? "共同分類の開始を待つ" : "全員の提出 → 同時公開") :
@@ -228,7 +236,9 @@ public sealed partial class SessionResetUI : MonoBehaviour
         }
         resetButton.gameObject.SetActive(workflowAction || action == "prepare" || action == "binding" || action == "start" ||
             action == "retry" || action == "survey" || action == "second" || action == "pair");
-        bool showSetup = settingPair || action == "binding";
+        bool rebind = Research && !IsCompleted && lobby.IsExperimentStarted && logger.Data.NeedsBindingConfirmation &&
+            (action == "running" || action == "paused");
+        bool showSetup = settingPair || action == "binding" || rebind;
         tierTable.SetActive(!showSetup || d.experimentType == "Test");
         stepCard.SetActive(!showSetup && !Research);
         RenderSurvey(action);
@@ -259,7 +269,9 @@ public sealed partial class SessionResetUI : MonoBehaviour
         if(lobby!=null && !lobby.IsConnected)problem="接続が切れています。参加者のQuestと実験者PCの接続を確認してください。\n"+problem;
         else if(lobby!=null && lobby.IsExperimentStarted && lobby.ConnectedParticipants!=session.AppliedExpectedParticipants)problem="参加者の接続台数が変わりました。接続と本人・端末の対応を確認してください。\n"+problem;
         else if(session.LastFailure!="")problem="準備・同期に問題があります。詳細設定を確認してください。\n"+problem;
-        else if(lobby!=null && lobby.IsExperimentStarted && logger!=null && m!=null && m.plan.experimentType!="Test" && logger.Data.StartBlockReason.Contains("対応"))problem="参加者と端末の対応が不明です。実験を中断し、再確認してください。\n"+problem;
+        if (rebind) problem = "端末照合が失効しました。同じ本人・端末を確認して再登録してください。　" + problem;
+        if (logger.UnresolvedPlacementCount > 0)
+            problem = $"操作者未解決 {logger.UnresolvedPlacementCount}件（現セッション）　" + problem;
         if (Research && (recordingStartOmission != null || recordingStopOmission != null))
             problem += "　収録例外あり（開始 " + (recordingStartOmission ?? "—") + "／停止 " + (recordingStopOmission ?? "—") + "）";
         if (Research && (logger.CardObservationInterrupted || (lobby.IsExperimentStarted && !logger.IsPreparedInCurrentRun)))
@@ -279,13 +291,13 @@ public sealed partial class SessionResetUI : MonoBehaviour
             bool selected=selection=="Normal"?session.DraftMode==ExperimentManager.ExperimentMode.Normal:selection=="Proposed"?session.DraftMode==ExperimentManager.ExperimentMode.Proposed:selection=="SetA"?session.DraftCardSetId=="A":selection=="SetB"?session.DraftCardSetId=="B":selection=="One"?session.DraftExpectedParticipants==1:session.DraftExpectedParticipants==2;
             child.GetComponent<RoundedPanelGraphic>().color=selected?ExperimenterUIColors.Accent:ExperimenterUIColors.Control;
         }
-        dataManagementUI?.SetVisible(d.experimentType!="Test" && !collapsed && !showDetails && (settingPair || action=="binding"));
+        dataManagementUI?.SetVisible(!collapsed && !showDetails && ((d.experimentType!="Test" && settingPair) || action=="binding" || rebind));
         if(showDetails) dataManagementUI?.Refresh();
         details.text = "Session ID　" + session.CurrentSessionId + "　／　Epoch " + session.SessionEpoch +
             "\n準備状態　" + session.PreparationStatus +
             $"\n確認応答　{session.AcknowledgedCount} / {session.SyncTargetCount}　　初期化済み参加者 {session.InitializedParticipants}人" +
-            "\n" + string.Join("　", registry.ParticipantClientNos.Select(client =>
-                "端末 " + client + (session.HasClientAcknowledged(client) ? " 確認済み" : " 確認待ち")));
+            "\n" + string.Join("\n", registry.ParticipantClientNos.Take(2).Select(client => "端末 " + client + "　" + PeerPreparationStatus(client, m))) +
+            "\n説明画面への復帰は各Questで目視してください。";
         string path = CurrentDirectory;
         detailPath.text = path.Length > 66 ? path.Substring(0, 17) + "…" + path.Substring(path.Length - 48) : path;
         detailPairHeading.text = logger.Data.PairLocked ? "ペア設定　固定中" : "次回のペア設定";
@@ -299,9 +311,20 @@ public sealed partial class SessionResetUI : MonoBehaviour
             ? new Color32(255,183,133,255) : new Color32(139,228,204,255);
         dialog.SetActive(IsConfirmationOpen);
         if (IsConfirmationOpen) prompt.text="設定を確認してセッションを準備しますか？\n次回："+TypeName(d.experimentType)+" ／ "+Mode(session.DraftMode)+" ／ セット "+session.DraftCardSetId+" ／ "+session.DraftExpectedParticipants+"人\n"+
-            (d.experimentType=="Test"?"ID・端末対応登録は不要です。":"ペア "+d.pairId+"　参加者 "+d.participant1Id+" / "+d.participant2Id+"\n"+d.allocationGroup+"　"+d.trialOrder+"回目（ID・割り当てを確認してください）")+"\n保存済みデータは保持されます。"+(IsCompleted?"分類作業は正常に終了しています。":lobby!=null && lobby.IsExperimentStarted?"進行中の実験を中断します。":"")+"\n準備後も実験開始は手動です。";
+            (d.experimentType=="Test"?"ID・端末対応登録は不要です。":"ペア "+d.pairId+"　参加者 "+d.participant1Id+" / "+d.participant2Id+"\n"+d.allocationGroup+"　"+d.trialOrder+"回目（ID・割り当てを確認してください）")+"\n保存済みデータは保持されます。"+(IsCompleted?"分類作業は正常に終了しています。":lobby!=null && lobby.IsExperimentStarted?"進行中の実験を中断します。":"")+"\n確定するとQuestを初期化します。両端末の説明画面を目視してください。実験開始は手動です。";
         if (IsConfirmationOpen && showAudioSync && IsCompleted && !logger.HasAudioSync(true))
             prompt.text += "\n終了同期音は未取得です。取得する場合は取消を押してください。";
+    }
+
+    private string PeerPreparationStatus(int client, ExperimentDataStore.Metadata applied)
+    {
+        var network = registry.Network;
+        if (network == null || !network.IsReady || !network.GetAliveClients(includeStealthClients:true).Contains(client)) return "未接続";
+        bool ack = session.HasClientAcknowledged(client);
+        bool idle = ack && SessionVariableTransport.GetClientVariable(network, session, "experimentState", client) == "Idle";
+        string binding = applied?.plan.experimentType == "Test" ? "本人照合対象外" :
+            logger.Data.TryResolveParticipant(client, out string id) ? id + " 本人照合済み" : "本人照合待ち";
+        return (ack ? "現Session ACK済み" : "現Session ACK待ち") + "　" + (idle ? "Idle" : "Idle未確認") + "　" + binding;
     }
     private void RenderTrials(ExperimentDataPlan plan, ExperimentDataStore.Metadata applied)
     {
@@ -359,7 +382,8 @@ public sealed partial class SessionResetUI : MonoBehaviour
             participantLabels[i].text = (string.IsNullOrEmpty(id) ? $"参加者 {i+1}" : id) +
                 (client > 0 ? "　接続中" : connected ? "　端末未照合／切断中" : "　未接続");
             participantDetails[i].text = (client > 0 ? $"端末番号 {client}" : "端末番号 未確認") + "　" + bound + "　" + (synced ? "ACK済み" : "ACK未確認") + "\n" +
-                (proposed ? (didSubmit ? "提出済み" : synced ? "提出待ち" : "提出 未同期") + "　" : "") + consent;
+                (!lobby.IsExperimentStarted && client > 0 ? PeerPreparationStatus(client, applied) :
+                    (proposed ? (didSubmit ? "提出済み" : synced ? "提出待ち" : "提出 未同期") + "　" : "") + consent);
             participantHolds[i].text = "保持観測 " + (!connected ? "切断" : client == 0 ? (clients.Length == 0 || (holdPreviouslySeen.TryGetValue(id ?? "", out var formerClient) && !alive.Contains(formerClient)) ?
                     "切断" : "端末未照合") : logger.HoldMonitorText(client));
             if (client > 0 && !string.IsNullOrEmpty(id)) holdPreviouslySeen[id] = client;
@@ -549,7 +573,7 @@ public sealed partial class SessionResetUI : MonoBehaviour
 
         Panel("SessionCard",detailRoot.transform,new Vector2(24,-82),new Vector2(830,232),new Color32(20,40,55,255));
         Text("SessionHeading",detailRoot.transform,new Vector2(46,-100),new Vector2(760,44),"接続・同期",27).fontStyle=FontStyles.Bold;
-        details=Text("DetailsText",detailRoot.transform,new Vector2(46,-155),new Vector2(784,142),"",21);
+        details=Text("DetailsText",detailRoot.transform,new Vector2(46,-150),new Vector2(784,154),"",17);
         details.overflowMode=TextOverflowModes.Ellipsis;
 
         Panel("LogsCard",detailRoot.transform,new Vector2(24,-330),new Vector2(830,354),new Color32(20,40,55,255));
@@ -570,15 +594,17 @@ public sealed partial class SessionResetUI : MonoBehaviour
         Panel("NextSettingsCard",detailRoot.transform,new Vector2(872,-82),new Vector2(960,353),new Color32(20,40,55,255));
         detailPairHeading = Text("NextSettingsHeading",detailRoot.transform,new Vector2(894,-100),new Vector2(910,44),"次回のペア設定",27);
         detailPairHeading.fontStyle=FontStyles.Bold;
-        if(logger!=null)dataManagementUI=new ExperimentDataManagementUI(logger,registry,controls.transform,japaneseFont,detailRoot.transform);
         Button("ControlledOne",detailRoot.transform,new Vector2(894,-266),new Vector2(442,46),"次回の参加人数：1人",()=>SelectControlledCount(1));
         Button("ControlledTwo",detailRoot.transform,new Vector2(1360,-266),new Vector2(442,46),"次回の参加人数：2人",()=>SelectControlledCount(2));
 
         Panel("RecoveryCard",detailRoot.transform,new Vector2(872,-451),new Vector2(960,233),new Color32(20,40,55,255));
         Text("RecoveryHeading",detailRoot.transform,new Vector2(894,-467),new Vector2(900,44),"試行の復旧",27).fontStyle=FontStyles.Bold;
-        Text("RetryHelp",detailRoot.transform,new Vector2(894,-514),new Vector2(906,78),
-            "中断後の再準備は新しいセッションに保存します。同期が進まない場合は、保存状態を確認してください。",21);
-        Button("SafeReset",detailRoot.transform,new Vector2(894,-608),new Vector2(902,52),"試行を中断・再準備する…",RequestConfirmation)
+        if(logger!=null)dataManagementUI=new ExperimentDataManagementUI(logger,registry,controls.transform,japaneseFont,detailRoot.transform, () =>
+        {
+            showDetails = false;
+            RequestConfirmation();
+        });
+        Button("SafeReset",detailRoot.transform,new Vector2(1354,-608),new Vector2(442,52),"試行を中断・再準備する…",RequestConfirmation)
             .GetComponent<RoundedPanelGraphic>().color = new Color32(86,53,44,255);
         detailRoot.SetActive(false);
         dialog=Rect("Confirmation",canvasRoot.transform,new Vector2(.5f,.5f),Vector2.zero,new Vector2(1920,1080)).gameObject;

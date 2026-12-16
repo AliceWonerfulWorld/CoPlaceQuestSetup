@@ -107,6 +107,40 @@ public sealed class ExperimentDataStore
         }
         return "";
     }
+
+    internal IEnumerable<Metadata> ResumablePreparations()
+    {
+        foreach (var pair in ReadAll().Where(m => m.plan.experimentType != "Test")
+            .GroupBy(m => (m.plan.experimentType, m.plan.pairId)))
+        {
+            if (pair.Select(m => (m.plan.participant1Id, m.plan.participant2Id, m.plan.allocationGroup,
+                m.expectedParticipantCount)).Distinct().Count() != 1) continue;
+            var saved = pair.Where(m => m.status == "completed" && m.saveStatus == "complete").ToArray();
+            int order = saved.Length == 0 ? 1 : saved.Length == 1 && saved[0].plan.trialOrder == 1 ? 2 : 0;
+            if (order == 0) continue;
+            var attempts = pair.Where(m => m.plan.trialOrder == order).ToArray();
+            if (attempts.Any(m => !IsUnstartedPreparation(m))) continue;
+            foreach (var attempt in attempts) yield return attempt;
+        }
+    }
+
+    private bool IsUnstartedPreparation(Metadata m)
+    {
+        if ((m.status != "preparing" && m.status != "prepared") || m.saveStatus == "failed" ||
+            !string.IsNullOrEmpty(m.startedAtUtc) || !string.IsNullOrEmpty(m.finishedAtUtc)) return false;
+        string folder = DirectoryFor(m);
+        if (File.Exists(Path.Combine(folder, "final_placements.csv")) || File.Exists(Path.Combine(folder, "independent_answers.csv")))
+            return false;
+        string path = Path.Combine(folder, "phase_events.csv");
+        if (!File.Exists(path)) return m.status == "preparing" && !File.Exists(path + ".bak");
+        var events = ExperimentCsvLogStore.ReadCsv(path);
+        string epoch = m.epoch.ToString(CultureInfo.InvariantCulture);
+        return events.Count > 0 && events[0].SequenceEqual(ExperimentCsvLogStore.EventColumns) &&
+            events.Skip(1).All(row => row.Length == ExperimentCsvLogStore.EventColumns.Length &&
+                row[1] == m.sessionId && row[8] == epoch &&
+                (row[3] == "SESSION_CREATED" || row[3] == "SESSION_RESET_STARTED" || row[3] == "SESSION_RESET_COMPLETED"));
+    }
+
     // Read the authoritative sidecars, never the disposable index. A suggestion
     // is only a Draft candidate; it does not reserve or persist an identity.
     public ExperimentDataPlan SuggestNewPair(string type,int count,IEnumerable<Metadata> pending=null)

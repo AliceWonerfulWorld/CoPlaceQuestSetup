@@ -35,6 +35,8 @@ public sealed partial class ExperimentLogger : MonoBehaviour
     private ExperimentCsvLogStore.Observation pendingAbort;
     private float nextRetry;
     private string preparedSession, cardLoggingSession, interruptedCardSession;
+    private readonly HashSet<string> observedPlacementIds = new HashSet<string>();
+    public int UnresolvedPlacementCount { get; private set; }
     public bool CardObservationInterrupted => sessionManager != null && interruptedCardSession == sessionManager.CurrentSessionId;
     private NormalPlacementSync placement;
     private ExperimentCsvLogStore.Observation audioStart, audioEnd, playingMarker;
@@ -57,7 +59,14 @@ public sealed partial class ExperimentLogger : MonoBehaviour
     public bool AreRequiredAnswersSaved => sessionManager != null && finalAgreement != null && finalAgreement.IsBoardConfirmed &&
         pending.Count == 0 && LastError == "" && savedFinal.Contains(sessionManager.CurrentSessionId) &&
         (sessionManager.CurrentMode != ExperimentManager.ExperimentMode.Proposed || savedIndependent.Contains(sessionManager.CurrentSessionId));
-    internal void MarkPreparationRequested(string id) { if (IsOperational) { preparedSession = id; try{Data.PersistPreparation(id);}catch(Exception error){LastError=error.Message;} } }
+    internal void MarkPreparationRequested(string id)
+    {
+        if (!IsOperational) return;
+        preparedSession = id;
+        Data.ClearResumeSelection();
+        try { Data.PersistPreparation(id); }
+        catch (Exception error) { LastError = error.Message; }
+    }
     public bool RetrySave() { if (!IsOperational) return false; try { if(preparedSession!=null)Data.PersistPreparation(preparedSession); CaptureSnapshot(); Drain(); } catch (Exception error) { LastError = error.Message; } return pending.Count == 0 && LastError == ""; }
     public string LastError { get; private set; } = "";
     public string OutputDirectory => store != null ? store.RootDirectory :
@@ -150,6 +159,8 @@ public sealed partial class ExperimentLogger : MonoBehaviour
         audioStart = audioEnd = null;
         audioError = "";
         cardLoggingSession = null;
+        observedPlacementIds.Clear();
+        UnresolvedPlacementCount = 0;
         observedSubmissions.Clear();
         if (!CanWrite) return;
         liveSession = sessionManager.HasResetControl ? id : null;
@@ -176,7 +187,12 @@ public sealed partial class ExperimentLogger : MonoBehaviour
     private void RecordStart(string id, string startId, ExperimentManager.ExperimentMode mode, string kind)
     {
         participantRegistry.RefreshParticipants();
-        var m=Data.Get(id);if(m!=null && m.startedAtUtc=="")Data.RecordCohort(m,participantRegistry.ParticipantClientNos.ToArray());
+        var m=Data.Get(id);
+        if (m != null && m.startedAtUtc == "")
+        {
+            Data.FreezePlacementBindings();
+            Data.RecordCohort(m, participantRegistry.ParticipantClientNos.ToArray());
+        }
         RecordEvent("EXPERIMENT_STARTED", id + ":EXPERIMENT_STARTED:" + startId, condition: mode.ToString(), observationKind: kind,
             participantsAtStart: string.Join(";", participantRegistry.ParticipantClientNos.Select(n => n.ToString(CultureInfo.InvariantCulture))));
     }
@@ -222,8 +238,9 @@ public sealed partial class ExperimentLogger : MonoBehaviour
         var device = Data.DeviceKey(operation.client);
         bool sameDevice = !string.IsNullOrEmpty(device) && device == operation.deviceKey;
         if (sameDevice && role == "Experimenter") return;
-        string participant = "";
-        if (sameDevice) Data.TryResolveParticipant(operation.client, out participant);
+        if (!observedPlacementIds.Add(operation.id)) return;
+        bool resolved = Data.TryResolvePlacementParticipant(applied.sessionId, operation, out string participant);
+        if (!resolved && applied.plan.experimentType != "Test") UnresolvedPlacementCount++;
 
         var entry = CreateObservation("CARD_PLACEMENT_COMMITTED", operation.id, participant, Kind);
         var prior = SessionVariableTransport.Decode(sessionManager, previous);
@@ -454,6 +471,11 @@ public sealed partial class ExperimentLogger : MonoBehaviour
                 (reveal == null || shared == null || submission == null || (finalAgreement.IsBoardConfirmed && !reveal.HasRevealed)))
                 throw new InvalidDataException("Proposed logging sources / committed Reveal are missing");
             CaptureSnapshot(); ObserveAllSubmissions(Kind); Drain();
+            if (finalAgreement.IsBoardConfirmed && !AreRequiredAnswersSaved)
+            {
+                if (LastError == "") LastError = "最終配置または独立回答の必須ログが未保存です";
+                return false;
+            }
             pendingAbort = lobby.IsExperimentStarted && !finalAgreement.IsBoardConfirmed ? CreateObservation("SESSION_ABORTED", sessionManager.CurrentSessionId + ":SESSION_ABORTED", "", "reset_request_accepted") : null; }
         catch (Exception error) { LastError = error.Message; return false; }
         return pending.Count == 0 && string.IsNullOrEmpty(LastError);

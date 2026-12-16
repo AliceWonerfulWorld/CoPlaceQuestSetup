@@ -14,13 +14,18 @@ public sealed class ExperimentDataManagementUI
     readonly TMP_Dropdown device1,device2,method;
     readonly TMP_Text summary,connections,error;
     readonly UnityEngine.UI.Button bind1,bind2;
+    readonly TMP_Dropdown resumeOptions;
+    readonly TMP_Text resumeStatus;
+    readonly UnityEngine.UI.Button resumeSearch, resumePrepare;
+    ExperimentDataStore.Metadata[] resumeCandidates = Array.Empty<ExperimentDataStore.Metadata>();
     readonly UnityEngine.UI.Button[] groups=new UnityEngine.UI.Button[4];
     readonly GameObject secondRow;
     int[] clients=new int[0];
     string[] keys=new string[0];
     string displayedSession="",message="";
     int displayedConnectionRevision;
-    public ExperimentDataManagementUI(ExperimentLogger log,ExperimentParticipantRegistry roles,Transform parent,TMP_FontAsset japanese,Transform detailParent=null)
+    public ExperimentDataManagementUI(ExperimentLogger log,ExperimentParticipantRegistry roles,Transform parent,TMP_FontAsset japanese,
+        Transform detailParent, Action confirmResume)
     {
         logger=log;registry=roles;font=japanese;
         panel=Rect("ExperimentDataManagement",parent,new Vector2(24,-445),new Vector2(1712,470));
@@ -48,6 +53,37 @@ public sealed class ExperimentDataManagementUI
         for(int i=0;i<4;i++){string g="G"+(i+1);Button("Manual"+g,advanced,new Vector2(894+i*230,-207),new Vector2(216,46),g,()=>Edit(p=>p.allocationGroup=g));}
         notes=Input("Notes",advanced,new Vector2(894,-325),"備考",908,p=>p.notes,(p,v)=>p.notes=v);
         verification=InputRaw("Verification",advanced,new Vector2(894,-382),"その他の確認方法",908,200);
+        resumeSearch = Button("FindPreparedPairs", advanced, new Vector2(894,-514), new Vector2(260,42), "未開始ペアを表示", FindPreparedPairs);
+        resumeStatus = Text("PreparedPairStatus", advanced, new Vector2(1168,-516), new Vector2(642,40), "保存済みの準備を一覧表示します", 19);
+        resumeOptions = Dropdown("PreparedPairs", advanced, new Vector2(894,-558), new Vector2(667,43), new[]{"再開する計画を選択"});
+        resumePrepare = Button("PrepareSelectedPair", advanced, new Vector2(1570,-558), new Vector2(226,43), "選んで再準備…", () =>
+        {
+            int index = resumeOptions.value - 1;
+            if (index < 0 || index >= resumeCandidates.Length) return;
+            if (logger.Data.SelectPreparedPair(resumeCandidates[index].sessionId)) confirmResume();
+            else resumeStatus.text = logger.Data.LastError;
+        });
+    }
+
+    void FindPreparedPairs()
+    {
+        resumeOptions.Hide();
+        resumeOptions.ClearOptions();
+        try
+        {
+            resumeCandidates = logger.Data.ListResumablePreparations().OrderByDescending(m => m.createdAtUtc)
+                .GroupBy(m => (m.plan.experimentType, m.plan.pairId)).Select(group => group.First()).ToArray();
+            resumeStatus.text = resumeCandidates.Length == 0 ? "再準備できる未開始のペアがありません" : "実験計画でIDと割当を照合してください";
+        }
+        catch (Exception)
+        {
+            resumeCandidates = Array.Empty<ExperimentDataStore.Metadata>();
+            resumeStatus.text = "保存先・セッション情報を確認してください";
+        }
+        resumeOptions.AddOptions(new[]{"再開する計画を選択"}.Concat(resumeCandidates.Select(m =>
+            $"{m.plan.experimentType} {m.plan.pairId}　{m.plan.participant1Id} {m.plan.participant2Id}　{m.plan.allocationGroup} 第{m.plan.trialOrder}試行")).ToList());
+        resumeOptions.SetValueWithoutNotify(0);
+        resumeOptions.RefreshShownValue();
     }
     void Edit(Action<ExperimentDataPlan> action){var d=logger.Data.Draft;action(d);message=logger.Data.SetDraft(d)?"次回設定を変更しました。適用前に確認してください":"同期中は変更できません";}
     public void SetVisible(bool visible){panel.gameObject.SetActive(visible);if(visible)Refresh();}
@@ -107,9 +143,17 @@ public sealed class ExperimentDataManagementUI
         secondRow.SetActive(locked && controlled && m.expectedParticipantCount==2);
         bind1.GetComponentInChildren<TMP_Text>().text=(controlled?m.plan.participant1Id:"参加者1")+"を確認・登録";
         bind2.GetComponentInChildren<TMP_Text>().text=(controlled?m.plan.participant2Id:"参加者2")+"を確認・登録";
-        bool editable=controlled && !logger.GetComponent<ExperimentSessionManager>().IsResettingSession && !logger.GetComponent<ExperimentSessionManager>().Lobby.HasStartRequestedOrStarted;
+        var session = logger.GetComponent<ExperimentSessionManager>();
+        bool editable = controlled && !session.IsResettingSession && string.IsNullOrEmpty(m.finishedAtUtc) &&
+            (!session.Lobby.HasStartRequestedOrStarted || (session.Lobby.IsExperimentStarted && logger.Data.NeedsBindingConfirmation));
         bind1.interactable=editable&&device1.value>0;bind2.interactable=editable&&device2.value>0;
         error.text=locked ? message : "";
+        var ui = session.GetComponent<SessionResetUI>();
+        bool canResume = ui != null && ui.CanReset && !ui.IsConfirmationOpen &&
+            (!session.Lobby.HasStartRequestedOrStarted || logger.Data.PairClosed);
+        resumeSearch.interactable = canResume;
+        resumeOptions.interactable = canResume && resumeCandidates.Length > 0;
+        resumePrepare.interactable = resumeOptions.interactable && resumeOptions.value > 0;
     }
     static void Sync(TMP_InputField field,string value){if(!field.isFocused && field.text!=value)field.SetTextWithoutNotify(value);}
     TMP_InputField Input(string name,Transform parent,Vector2 pos,string title,float width,Func<ExperimentDataPlan,string> getter,Action<ExperimentDataPlan,string> setter)

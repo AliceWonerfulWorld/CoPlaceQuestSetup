@@ -185,9 +185,9 @@ public sealed partial class SessionResetUI
         surveyUrlLabel.overflowMode = TextOverflowModes.Ellipsis;
         surveyPanel.SetActive(false);
 
-        omissionButton = Button("RecordOmission", detailRoot.transform, new Vector2(894,-552), new Vector2(902,45),
+        omissionButton = Button("RecordOmission", detailRoot.transform, new Vector2(894,-608), new Vector2(442,52),
             "辞退・障害・中断を記録する…", OpenOmission);
-        resumeButton = Button("ResumeWorkflow", detailRoot.transform, new Vector2(894,-552), new Vector2(902,45),
+        resumeButton = Button("ResumeWorkflow", detailRoot.transform, new Vector2(894,-608), new Vector2(442,52),
             "中断状態を解除し、現在の確認に戻る", () =>
             {
                 if (workflowSuspended && IsAdmin) { workflowSuspended = false; showDetails = false; Refresh(); }

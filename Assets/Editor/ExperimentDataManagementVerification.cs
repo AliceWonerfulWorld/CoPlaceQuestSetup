@@ -87,6 +87,32 @@ public static class ExperimentDataManagementVerification
             Check(service.Applied.plan.experimentType=="Test"&&before.relativePath==service.Applied.relativePath,"Draft edits never mutate current trial / path");
             Check(host.session.DraftMode==ExperimentManager.ExperimentMode.Normal && host.session.DraftCardSetId=="A"&&!host.session.SetDraft(ExperimentManager.ExperimentMode.Proposed,"B",1),"Main allocation prevents free mode / set API");
             ParticipantVerificationSession.Prepare(host,people,ExperimentManager.ExperimentMode.Normal,"A",false);
+            const System.Reflection.BindingFlags internalMethod = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            string originalPreparation = host.session.CurrentSessionId;
+            var preparedPath = Path.Combine(logger.SessionDirectory(originalPreparation), "session_metadata.json");
+            var originalPreparationBytes = File.ReadAllBytes(preparedPath);
+            var resumeUI = host.session.EnsureResetUI();
+            resumeUI.Refresh();
+            var root = host.scene.GetRootGameObjects().Single(o => o.name == "ExperimenterControlPanel").transform;
+            UnityEngine.UI.Button ButtonAt(string path) => root.Find(path).GetComponent<UnityEngine.UI.Button>();
+            ButtonAt("Details").onClick.Invoke(); resumeUI.Refresh();
+            var find = ButtonAt("Advanced/FindPreparedPairs");
+            Check(find.isActiveAndEnabled && find.interactable, "restart recovery search is available for an unstarted trial");
+            find.onClick.Invoke();
+            var list = root.Find("Advanced/PreparedPairs").GetComponent<TMP_Dropdown>();
+            Check(list.options.Count == 2 && list.options[1].text.Contains("P010") && list.options[1].text.Contains("G1"),
+                "preparation selector lists the retained anonymous identity and allocation");
+            list.value = 1; resumeUI.Refresh();
+            var prepare = ButtonAt("Advanced/PrepareSelectedPair");
+            Check(prepare.isActiveAndEnabled && prepare.interactable, "selected unstarted plan can request preparation");
+            prepare.onClick.Invoke();
+            Check(resumeUI.IsConfirmationOpen && host.session.CurrentSessionId == originalPreparation,
+                "selection keeps the original session until the operator confirms");
+            resumeUI.ConfirmReset();
+            foreach (var peer in people) ProposedRevealVerification.Deliver(host, peer);
+            ParticipantVerificationSession.Tick(people.Concat(new[] { host }).ToArray(), 12);
+            Check(host.session.CurrentSessionId != originalPreparation && service.Applied.plan.Signature == draft.Signature &&
+                File.ReadAllBytes(preparedPath).SequenceEqual(originalPreparationBytes), "re-preparation creates a separate Session while preserving the old record and identity");
             Check(!host.lobby.StartExperiment()&&host.lobby.StartBlockReason.Contains("対応"),"direct Start rejects unconfirmed participant identity");
             Check(!service.ConfirmBinding("P010",99,"operator checked")&&!service.ConfirmBinding("P010",1,""),"Experimenter and missing manual confirmation cannot be assigned");
             var processor=Activator.CreateInstance(host.net.GetType().Assembly.GetType("Styly.NetSync.MessageProcessor",true),new object[]{false});
@@ -98,6 +124,22 @@ public static class ExperimentDataManagementVerification
             Check(service.StartBlockReason!="" && service.ConfirmBinding("P010",1,"Operator rechecked original headset"),"returning device still requires explicit confirmation");
             string firstSession=host.session.CurrentSessionId;
             Check(host.lobby.StartExperiment(),"Main trial starts only after manual binding");foreach(var peer in people)ProposedRevealVerification.Deliver(host,peer);ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),4);
+            string ObservePlacement(string device, string sessionId = null, long? epoch = null)
+            {
+                var op = new SessionVariableTransport.PlacementOperation { id = Guid.NewGuid().ToString("N"), client = 1,
+                    epoch = epoch ?? host.session.SessionEpoch, deviceKey = ExperimentDataManagement.HashDevice(device) };
+                var raw = SessionVariableTransport.EncodePlacement(host.session, "C", op);
+                if (sessionId != null) raw = raw.Replace(host.session.CurrentSessionId, sessionId);
+                var key = "normalPlacement_" + host.placements.CardIds.First();
+                var observe = typeof(ExperimentLogger).GetMethod("OnPlacementChanged", internalMethod);
+                var arguments = new object[] { key, SessionVariableTransport.Encode(host.session, "Unclassified"), raw };
+                observe.Invoke(logger, arguments);
+                observe.Invoke(logger, arguments);
+                return op.id;
+            }
+            string[] Operation(string id) => ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId),
+                "card_operations.csv")).Skip(1).SingleOrDefault(row => row[7] == id);
+            Check(Operation(ObservePlacement("verification-headset-one"))?[9] == "P010", "Normal records the verified actor once per operation ID");
             foreach(string id in people[0].placements.CardIds)Check(people[0].placements.SendPlacement(id,"C"),"Main Normal placement "+id);
             ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),4);people[0].agreement.ToggleLocalReady();ParticipantVerificationSession.Tick(people.Concat(new[]{host}).ToArray(),6);
             Check(service.Applied.status=="completed" && service.Applied.saveStatus=="complete","Main normal completion is saved");
@@ -110,6 +152,17 @@ public static class ExperimentDataManagementVerification
             var bindingPath = Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId), "participant_bindings.csv");
             var confirmedBindings = File.ReadAllBytes(bindingPath);
             host.net.OnAvatarDisconnected.Invoke(1);
+            Check(!service.TryResolveParticipant(1, out _) && Operation(ObservePlacement("verification-headset-one"))?[9] == "P010",
+                "Proposed pose timeout invalidates live confirmation while an exact control operation remains attributable");
+            Check(Operation(ObservePlacement("verification-headset-one", firstSession)) == null &&
+                Operation(ObservePlacement("verification-headset-one", epoch: host.session.SessionEpoch - 1)) == null,
+                "old Sessions and Epochs cannot be attributed or saved as current operations");
+            deviceMap.Remove(1);
+            Check(Operation(ObservePlacement("verification-headset-one"))?[9] == "" && logger.UnresolvedPlacementCount == 1,
+                "unknown SDK mapping remains unresolved and duplicate delivery only counts once");
+            deviceMap[1] = "replacement-device";
+            Check(Operation(ObservePlacement("replacement-device"))?[9] == "" && !service.ConfirmBinding("P010", 1, "Wrong device") &&
+                logger.UnresolvedPlacementCount == 2, "reused connection number cannot attribute another device to the participant");
             deviceMap.Remove(1);
             Check(!service.TryResolveParticipant(1, out _) && logger.RetrySave() &&
                 confirmedBindings.SequenceEqual(File.ReadAllBytes(bindingPath)), "replaying saved Reveal after disconnect preserves bindings during a trial");
@@ -127,6 +180,9 @@ public static class ExperimentDataManagementVerification
             deviceMap[1] = "verification-headset-one";
             Check(!service.ConfirmBinding("P010",1,"Post-completion reconnect") &&
                 completedBindings.SequenceEqual(File.ReadAllBytes(bindingPath)), "finished trial rejects new binding confirmations");
+            var resumeList = typeof(ExperimentDataStore).GetMethod("ResumablePreparations", internalMethod);
+            Check(!((IEnumerable<ExperimentDataStore.Metadata>)resumeList.Invoke(new ExperimentDataStore(logger.OutputDirectory), null))
+                .Any(m => m.plan.pairId == "010"), "completed research pair suppresses even its old unstarted attempts");
             Check(!ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(firstSession),"phase_events.csv")).Any(row=>row.Length>3 && row[3]=="SESSION_ABORTED"),"normal first Main trial never becomes aborted on next preparation");
             var phase=ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId),"phase_events.csv"));
             var bindingRows=ExperimentCsvLogStore.ReadCsv(Path.Combine(logger.SessionDirectory(host.session.CurrentSessionId),"participant_bindings.csv"));
