@@ -46,9 +46,9 @@ def fixture():
                                         'observer_run_id', 'reason', 'device_key', 'role_at_confirmation'],
             [[pid, client, '2026-01-01T00:00:00Z', 'fake-run', 'synthetic', f'fake-{client}', 'Participant']
              for pid, client in [('P991', 11), ('P992', 12)]])
-        put('card_operations.csv', ['operation_id', 'participant_id', 'card_id', 'from_tier', 'to_tier',
+        put('card_operations.csv', ['operation_id', 'participant_id', 'participant_client_id', 'card_id', 'from_tier', 'to_tier',
                                     'phase', 'event_type', 'observer_run_id', 'session_elapsed_seconds'],
-            [['fake-operation', 'P991', cards[0], 'A', 'B', 'shared_classification',
+            [['fake-operation', 'P991', 11, cards[0], 'A', 'B', 'shared_classification',
               'CARD_PLACEMENT_COMMITTED', 'fake-run', 7]])
         if mode == 'Proposed':
             put('independent_answers.csv', ['participant_client_id', 'card_id', 'initial_tier'],

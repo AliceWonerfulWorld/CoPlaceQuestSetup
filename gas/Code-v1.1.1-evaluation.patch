@@ -1,0 +1,73 @@
+--- Code.gs
++++ Code.gs
+@@ -25,7 +25,9 @@
+  .addItem('① 新しいペアを登録する','addPair')
+  .addItem('② 実験ログZIPを取り込む','importPairZip')
+  .addItem('③ アンケート回答を確認する','refreshForms')
+- .addItem('④ 分析結果を更新する','refreshResults').addSeparator()
++ .addItem('④ 分析結果を更新する','refreshResults')
++ .addItem('評価データをCSVで出力する','showEvaluationExport').addSeparator()
++ .addItem('評価用の追加列を準備する','prepareEvaluationColumns')
+  .addItem('登録内容・重複を確認する','auditRegistry')
+  .addItem('登録行を修復する','repairRegistry')
+  .addItem('既存シートをv1.1.1に更新する','upgradeCoPlace')
+@@ -108,19 +110,20 @@
+  if(ps.some(x=>!binds.some(y=>y.participant_id===x)))fail('参加者対応ログが不足しています。');
+  const startIds=startClients.map(client=>[...new Set(binds.filter(b=>b.participant_client_id===String(client)).map(b=>b.participant_id))]);if(startIds.some(x=>x.length!==1||!ps.includes(x[0]))||new Set(startIds.map(x=>x[0])).size!==2)fail('開始時の端末と匿名IDの対応が不明です。');
+  const warnings=[];if(technicalOnly)warnings.push('終了後の未割当履歴 '+late.length+'件（開始前に明示的な本人確認あり・要調査・技術検証のみ）');if(!clockOk)warnings.push('時刻基準不一致：時間集計なし');
+- const operations=csv('card_operations.csv',['session_id','operation_id','participant_id','card_id','from_tier','to_tier','phase','event_type','observer_run_id','session_elapsed_seconds']);
+- const seen=new Set();let opCount=0,change=0,unknown=0;operations.forEach(o=>{if(!o.operation_id||seen.has(o.operation_id)||!ids.includes(o.card_id)||o.phase!=='shared_classification'||o.event_type!=='CARD_PLACEMENT_COMMITTED')fail('操作ログの重複・形式不正');seen.add(o.operation_id);opCount++;if(o.from_tier&&o.from_tier!==o.to_tier)change++;if(!o.from_tier)unknown++;if(!ps.includes(o.participant_id))warnings.push('操作者未解決');if(o.observer_run_id!==start.observer_run_id)warnings.push('操作ログ観測基準変化');});
+- const opsOk=phases.some(x=>x.event_type==='CARD_LOG_INITIALIZED')&&!phases.some(x=>x.event_type==='CARD_LOG_OBSERVATION_INTERRUPTED');if(!opsOk)warnings.push('操作ログ観測中断/未初期化：回数は未集計');if(unknown)warnings.push('From不明 '+unknown+'件');
++ const operations=csv('card_operations.csv',['session_id','operation_id','participant_id','participant_client_id','card_id','from_tier','to_tier','phase','event_type','observer_run_id','session_elapsed_seconds']);
++ const observed = summarizeObservedOperations(operations, {ids, ps, binds, phases, start, shared, end, clockOk});
++ warnings.push(...observed.warnings);
+  let initialMatch='',same1='',same2='';if(mode==='Proposed'){
+  const ia=csv('independent_answers.csv',['session_id','participant_client_id','card_id','initial_tier']);if(ia.length!==16)fail('独立回答16件が必要です。');
+  const mapped=ia.map(x=>{const matches=[...new Set(binds.filter(b=>b.participant_client_id===x.participant_client_id).map(b=>b.participant_id))];if(matches.length!==1||!ps.includes(matches[0])||!ids.includes(x.card_id)||!(/^[A-E]$/.test(x.initial_tier)))fail('独立回答のID対応が不明です。');return {...x,pid:matches[0]};});
+  initialMatch=0;same1=0;same2=0;ids.forEach(id=>{const a=mapped.filter(x=>x.card_id===id&&x.pid===ps[0]),b=mapped.filter(x=>x.card_id===id&&x.pid===ps[1]);if(a.length!==1||b.length!==1)fail('独立回答の欠損・重複');const f=final.find(x=>x.card_id===id).final_tier;initialMatch+=+(a[0].initial_tier===b[0].initial_tier);same1+=+(a[0].initial_tier===f);same2+=+(b[0].initial_tier===f);});
+  }
+  const started=new Date(m.startedAtUtc);if(!Number.isFinite(started.getTime()))fail('開始日時が不明です。');
+- return {type:p.experimentType,pair:p.pairId,p1:ps[0],p2:ps[1],group:p.allocationGroup,order:p.trialOrder,sid,mode,set,epoch:m.epoch,ids,started,finished:new Date(endUtc),technicalOnly,metrics:[time(start,end),time(shared,end),reveal?time(start,reveal):'',opsOk?opCount:'',opsOk&&!unknown?change:'',initialMatch,same1,same2,[...new Set(warnings)].join(' / ')]};
++ return {type:p.experimentType,pair:p.pairId,p1:ps[0],p2:ps[1],group:p.allocationGroup,order:p.trialOrder,sid,mode,set,epoch:m.epoch,ids,started,finished:new Date(endUtc),technicalOnly,participation:observed.participation,metrics:[time(start,end),time(shared,end),reveal?time(start,reveal):'',observed.count,observed.tierChanges,initialMatch,same1,same2,[...new Set(warnings)].join(' / ')]};
+ }
+ function storePair(data){
+  if(data.trials.some(t=>t.technicalOnly)&&!(data.technical===true&&data.type==='Pilot'))fail('本人確認履歴に矛盾がある試行です。技術検証（分析対象外）としてのみ取り込めます。');
++ assertEvaluationColumns();
+  const m=rows(0),c=rows(1),r=rows(2),k=key(data.type,data.pair);assertRegistry(m);const i=m.findIndex(x=>pairRow(x)===k);const n=data.trials.find(t=>t.mode==='Normal'),p=data.trials.find(t=>t.mode==='Proposed');
+  if(m.some((x,j)=>j!==i&&[x[2],x[3]].some(y=>y===data.p1||y===data.p2)))fail('参加者IDが別ペアに使用されています。');
+  if(i>=0){const old=m[i];if(data.technical&&(old[13]==='採用'||old[14]==='採用')&&!String(old[15]).includes('[技術検証・分析対象外]'))fail('既に採用済みの試行です。技術検証への変更は採否を確認してから行ってください。');if(old[2]!==data.p1||old[3]!==data.p2||old[4]!==data.group)fail('予約登録とログのID・割当が異なります。');if((old[16]&&old[16]!==n.sid)||(old[17]&&old[17]!==p.sid))fail('別Sessionが登録済み。再試行の採否は手動で確認してください。');}
+@@ -136,7 +139,7 @@
+  const row=i<0?nextRegistryRow():i+2;
+  if(i<0){sheet(0).getRange(row,2,1,3).setNumberFormat('@');write(sheet(0),row,1,[[data.type,data.pair,data.p1,data.p2,data.group,'',false,false,false,false,'','','','未確認','未確認','','','','未取込','']]);}
+  write(sheet(1),codingLast+1,1,newCoding);write(sheet(2),resultLast+1,1,newResult);
+- data.trials.forEach(t=>{const j=rows(2).findIndex(x=>x[3]===t.sid);write(sheet(2),j+2,5,[[t.set,t.order,...t.metrics]]);});
++ data.trials.forEach(t=>{const j=rows(2).findIndex(x=>x[3]===t.sid);write(sheet(2),j+2,5,[[t.set,t.order,...t.metrics]]);write(sheet(2),j+2,25,[t.participation]);});
+  write(sheet(0),row,17,[[n.sid,p.sid,'2試行取込済',data.trials[0].started]]);
+  if(data.technical){const old=sheet(0).getRange(row,14,1,3).getValues()[0];write(sheet(0),row,14,[['除外','除外',appendMemo(old[2],'[技術検証・分析対象外]')]]);}
+  if(data.selectionNote){const old=sheet(0).getRange(row,16).getValue();write(sheet(0),row,16,[[appendMemo(old,data.selectionNote)]]);}
+@@ -153,16 +156,20 @@
+  return {d,r,dRate:structure&&d===8?d1/8:'',rRate:structure&&r===8?r1/8:'',conditional:structure&&d===8&&d1>0&&r===8?r1/d1:'',state:!structure?'カード行不整合':invalid?'確認済み入力不正':r===8?'判定完了':r+na===8?'NAあり':'未判定あり',range:structure&&r+na===8&&na>0?`${(r1/8*100).toFixed(1)}〜${((r1+na)/8*100).toFixed(1)}%`:''};
+ }
+ function refreshResults(){locked(refreshResultsCore);SpreadsheetApp.getActive().toast('集計更新完了');}
++function trialAdoption(pair,mode,sid){
++ const eligible=pair&&sid&&((mode==='Normal'&&pair[16]===sid)||(mode==='Proposed'&&pair[17]===sid));
++ let adoption=eligible?pair[mode==='Normal'?13:14]||'未確認':'対応不明';
++ if(eligible&&String(pair[15]).includes('[技術検証・分析対象外]'))adoption='除外';
++ if(adoption==='採用'&&(!pair[6]||!pair[7]||!pair[mode==='Normal'?8:9]))adoption='同意・録音未確認';
++ if(adoption==='除外'&&!pair[15])adoption='除外理由未記入';
++ return adoption;
++}
+ function refreshResultsCore(){
+  const m=rows(0),c=rows(1),r=rows(2);assertRegistry(m);if(!r.length)return;
+  const summaries=r.map(x=>{
+   if(!analysisRowUsed(2,x))return null;
+   const pair=m.find(y=>pairRow(y)===pairRow(x));const mode=x[2],sid=x[3];
+-  const eligible=pair&&((mode==='Normal'&&pair[16]===sid)||(mode==='Proposed'&&pair[17]===sid));
+-  let adoption=eligible?pair[mode==='Normal'?13:14]||'未確認':'対応不明';
+-  if(eligible&&String(pair[15]).includes('[技術検証・分析対象外]'))adoption='除外';
+-   if(adoption==='採用'&&(!pair[6]||!pair[7]||!pair[mode==='Normal'?8:9]))adoption='同意・録音未確認';
+-  if(adoption==='除外'&&!pair[15])adoption='除外理由未記入';
++  const adoption=trialAdoption(pair,mode,sid);
+   const cs=c.filter(y=>y[5]===sid&&pairRow(y)===pairRow(x)&&y[3]===mode&&y[4]===x[4]);
+   return {...summarizeCodes(cs),adoption,key:pairRow(x),mode};
+  });
