@@ -8,7 +8,7 @@
 ## 1. ビルドと接続
 
 - [ ] PCとQuest 2台で同じコード版を使う。コミット、ビルド番号、APK、設定差分、確認日時を記録する。旧ビルドとの混在を避ける。
-- [ ] 実験場所でサーバーのIP・ポート・Room、Wi-Fiの端末間通信を確認する。Sceneの接続先変更は実験場所で疎通を確認してから採否を決める。Android Build Profileの配布先は端末選択であり、両端末に同じAPKが入ったことを個別に確認する。
+- [ ] 実験場所でPCとQuest 2台が同じサーバー・Roomに接続することを確認する。接続先IPを変えた場合の確認と復旧は、下記「Quest APKのビルド・接続確認」を参照する。
 - [ ] テスト用Room・保存先で開始する。PCはExperimenter、両QuestはParticipant、期待人数は2。管理画面はPCで表示され、Questには出ないことを確認する。
 - [ ] Android APKを両Questでコールド起動し、XR表示、頭部追従、両コントローラー、Ray／Direct、グリップとトリガーを確認する。
 - [ ] XRのプリロード参照の差分を採用する場合は、その設定で作ったAPKで上記を確認する。差分は下記3件。アセット本体と `EditorBuildSettings.asset` の設定参照は存在する。
@@ -20,6 +20,18 @@
 | `14314af… / -7784728753897270963` | `Assets/XR/Settings/OpenXR Package Settings.asset` 内の `Android`。AndroidのOpenXR機能設定。 |
 
 XR ManagementとOculus／OpenXRのビルド処理は対象設定をビルド前に追加し、後処理で除去する。現行Android設定のローダーはOculusのみ。同じ3件の削除は過去の `7816741` にあり、`83a86a5` で再追加されている。手動プリロードの削除は標準ビルド処理と整合する可能性がある。今回の差分の発生元と削除後APKの挙動は未確認のため、実験用APKで起動・入力を確認するまで採否は保留する。
+
+### Quest APKのビルド・接続確認
+
+1. Unity 6000.3.17f1 の **File > Build Profiles > Android™** を開く。Android Build Support、SDK・NDK、OpenJDKが利用でき、Scene Listに `Assets/Scenes/QuestSetup.unity` が含まれることを確認する。既存配布版と同じアプリID・署名を確認する。
+2. **Build** のドロップダウンから **Clean build** を選び、例として `Builds/CoPlaceQuestSetup-NetSyncDiscovery-20261212.apk` に出力する。Build Consoleの `Android QuestSetup: Server Address cleared for STYLY NetSync discovery.` とビルド成功を確認する。SceneのInspectorにはPC用IPが表示される。ルートの `untikongBananza.apk` と `CoPlaceQuestSetup.apk` は復旧候補として保管する。
+3. PCとQuest 2台を、端末間通信が許可された同じLANに接続する。PCの **Tools > NetSync > Prepare Environment** でIPを更新し、NetSync 0.17.4サーバーを起動する。PCの接続先とRoom（現行Sceneは `test-room`）をInspectorで確認し、Playで実験者画面を開く。検証時は専用のテスト保存先を使用する。
+4. 新APKのSHA-256を記録し、同じファイルをQuest 2台に上書きインストールする。両アプリを完全終了してから起動する。各端末の `adb -s <端末シリアル> logcat -s Unity` で `Server discovered: tcp://<PCのIP>` を確認し、実験者画面で参加者2台それぞれの端末番号を照合する。テスト操作がPCと両Questで同期することを確認する。
+5. PCのIPが異なる別LANで手順3〜4の接続確認を繰り返す。Questは同じAPKを使い、アプリの完全終了と再起動で再検出する。
+
+**検出できない場合**は、PCのIPv4とサーバーバージョン、Wi-Fiの端末間隔離、PCのファイアウォールを確認する。検出にはUDP 9999、接続にはTCP 5555〜5557が通る必要がある。別のNetSyncサーバーが見える場合は、実験用サーバーだけが見えるLANで再試行する。会場のWi-Fiで通信できない場合は、管理可能なルーターにPCとQuest 2台を接続して再確認する。
+
+**旧版に戻す場合**は、実機で動作確認済みの旧APKと対応するPC版を使い、旧APKに設定されたIPを実験LANでサーバーPCに割り当てる。署名やバージョンの制約で上書きできない場合は、端末内のログを退避してから復旧を判断する。
 
 ## 2. 端末番号・ID・開始
 

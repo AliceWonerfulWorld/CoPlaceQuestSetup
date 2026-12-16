@@ -15,7 +15,7 @@ using Debug = UnityEngine.Debug;
 [InitializeOnLoad]
 internal static class NetSyncAutoServerAddress
 {
-    private const string ScenePath = "Assets/Scenes/QuestSetup.unity";
+    internal const string ScenePath = "Assets/Scenes/QuestSetup.unity";
     // Verified in the installed STYLY NetSync NetSyncManager implementation.
     private const string ServerAddressProperty = "_serverAddress";
     private const string StartupKey = "CoPlaceQuestSetup.NetSyncAutoServerAddress.StartupUpdated";
@@ -69,6 +69,7 @@ internal static class NetSyncAutoServerAddress
 
             bool alreadyDirty = scene.isDirty;
             bool changed = ApplyServerAddress(scene, address);
+            if (changed) EditorSceneManager.MarkSceneDirty(scene);
             // Preserve existing unsaved work at startup/Play. Builds save the target
             // scene so its serialized IP also invalidates an old incremental build.
             if ((changed && !alreadyDirty) || (saveDirtyScene && scene.isDirty))
@@ -133,7 +134,7 @@ internal static class NetSyncAutoServerAddress
         }
     }
 
-    private static bool ApplyServerAddress(Scene scene, string address)
+    internal static bool ApplyServerAddress(Scene scene, string address, bool forAndroidBuild = false)
     {
         bool foundManager = false;
         bool changed = false;
@@ -146,7 +147,9 @@ internal static class NetSyncAutoServerAddress
                 var property = serialized.FindProperty(ServerAddressProperty);
                 if (property == null || property.propertyType != SerializedPropertyType.String)
                 {
-                    Debug.LogWarning($"[NetSync Auto IP] NetSyncManager's string {ServerAddressProperty} field was not found. Existing settings kept.", manager);
+                    string message = $"[NetSync Auto IP] NetSyncManager's string {ServerAddressProperty} field was not found.";
+                    if (forAndroidBuild) throw new BuildFailedException(message);
+                    Debug.LogWarning($"{message} Existing settings kept.", manager);
                     continue;
                 }
                 if (property.stringValue == address) continue;
@@ -154,27 +157,42 @@ internal static class NetSyncAutoServerAddress
                 string previous = property.stringValue;
                 property.stringValue = address;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
-                if (PrefabUtility.IsPartOfPrefabInstance(manager))
+                if (!forAndroidBuild && PrefabUtility.IsPartOfPrefabInstance(manager))
                     PrefabUtility.RecordPrefabInstancePropertyModifications(manager);
                 changed = true;
-                Debug.Log($"[NetSync Auto IP] {previous} -> {address}", manager);
+                if (!forAndroidBuild) Debug.Log($"[NetSync Auto IP] {previous} -> {address}", manager);
             }
         }
 
         if (!foundManager)
-            Debug.LogWarning($"[NetSync Auto IP] No NetSyncManager found in {scene.path}. Existing settings kept.");
-        if (changed) EditorSceneManager.MarkSceneDirty(scene);
+        {
+            string message = $"[NetSync Auto IP] No NetSyncManager found in {scene.path}.";
+            if (forAndroidBuild) throw new BuildFailedException(message);
+            Debug.LogWarning($"{message} Existing settings kept.");
+        }
         return changed;
     }
 }
 
-internal sealed class NetSyncAutoServerAddressBuildProcessor : IPreprocessBuildWithReport
+internal sealed class NetSyncAutoServerAddressBuildProcessor : IPreprocessBuildWithReport, IProcessSceneWithReport
 {
     public int callbackOrder => -1000;
 
     public void OnPreprocessBuild(BuildReport report)
     {
-        NetSyncAutoServerAddress.RefreshServerAddress(saveDirtyScene: true);
+        if (report.summary.platform != BuildTarget.Android)
+            NetSyncAutoServerAddress.RefreshServerAddress(saveDirtyScene: true);
+    }
+
+    public void OnProcessScene(Scene scene, BuildReport report)
+    {
+        if (report == null || report.summary.platform != BuildTarget.Android ||
+            scene.path != NetSyncAutoServerAddress.ScenePath)
+            return;
+
+        // Only the scene Unity serializes into the APK should use discovery.
+        NetSyncAutoServerAddress.ApplyServerAddress(scene, string.Empty, forAndroidBuild: true);
+        Debug.Log("[NetSync Auto IP] Android QuestSetup: Server Address cleared for STYLY NetSync discovery.");
     }
 }
 #endif
